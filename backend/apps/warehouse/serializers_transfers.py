@@ -16,6 +16,7 @@ from apps.warehouse.serializers import (
 )
 from apps.warehouse.serializers_warehouses import warehouse_ref
 from apps.warehouse.services import site_locations
+from apps.warehouse.services import transfers as transfers_svc
 
 _datetime = serializers.DateTimeField()
 
@@ -94,8 +95,14 @@ class TransferReceiveSerializer(serializers.Serializer):
         units = dict(Inventory.objects.filter(
             pk__in=[line['inventory'] for line in attrs['items']],
         ).values_list('pk', 'unit'))
+        transfer = self.context.get('transfer')
+        sent = {}
+        if transfer is not None and transfer.request_id:
+            # A request delivery may carry fractions of a whole-piece unit: what was sent must
+            # always be receivable.
+            sent = dict(transfer.items.values_list('inventory_id', 'quantity_sent'))
         for line in attrs['items']:
-            if line['inventory'] in units:
+            if line['inventory'] in units and line['quantity_received'] != sent.get(line['inventory']):
                 validate_integer_quantity(
                     Inventory(unit=units[line['inventory']]), line['quantity_received'],
                 )
@@ -148,6 +155,10 @@ def transfer_data(transfer, *, capabilities: dict, items_count: int, total_sent)
         'received_at': _moment(transfer.received_at),
         'reception_date': transfer.reception_date.isoformat() if transfer.reception_date else None,
         'difference_note': transfer.difference_note,
+        'request': (
+            {'id': transfer.request_id, 'request_number': transfer.request.rq_number}
+            if transfer.request_id else None
+        ),
         'cancelled_by': _user_ref(transfer.cancelled_by),
         'cancelled_at': _moment(transfer.cancelled_at),
         'cancel_reason': transfer.cancel_reason,
@@ -191,6 +202,8 @@ def transfer_detail_data(transfer, *, capabilities: dict, reaches_origin: bool) 
         transfer, capabilities=capabilities, items_count=len(lines),
         total_sent=sum(line.quantity_sent for line in lines),
     )
+    if transfer.request_id and transfer.resolution:
+        data.update(transfers_svc.request_delivery_outcome(transfer))
     data['items'] = [
         {
             'inventory': {

@@ -3,8 +3,9 @@ Request (RQ) viewset - the central API resource.
 """
 
 import logging
+from contextlib import nullcontext
 
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 
 from rest_framework import serializers, viewsets, status
 from rest_framework.decorators import action
@@ -37,10 +38,20 @@ from apps.rq.services.request_submission import submit_draft
 from apps.rq.services.stock_availability import build_stock_availability
 from apps.rq.services.workflow_engine import WorkflowEngine
 from apps.core.exceptions import WorkflowError, PermissionDeniedForAction, RequestItemConflict
-from apps.core.enums import RoleChoices
+from apps.core.enums import ApprovalActionChoices, RoleChoices
 from apps.core.permissions import IsLogisticsStaff
 from apps.rq.filters import RequestFilter
 from apps.rq.permissions import get_accessible_requests_queryset, CanPerformWorkflowAction
+from apps.warehouse.services.request_deliveries import (
+    delivery_destination_for,
+    destination_data,
+    destination_mode,
+)
+from apps.warehouse.services.rq_fulfillment import (
+    DESTINATION_CHANGED_CODE,
+    destination_changed_message,
+    user_can_deliver,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -217,6 +228,33 @@ class RequestViewSet(viewsets.ModelViewSet):
             logger.exception('rq.action.unexpected', extra=ctx)
             raise
 
+    def _destination_changed(self, rq_instance, user, data):
+        """
+        SYSPCC-048: a dispatch whose mode (consumption / transfer) is no longer the one the
+        user confirmed answers 409 and writes nothing. Checked before the engine, which
+        swallows the errors of the warehouse; the locks taken here last until its commit.
+        Without ``expected_destination_mode``, or when the engine would refuse anyway, nothing.
+        """
+        expected = data.get('expected_destination_mode')
+        if not expected or data['action'] != ApprovalActionChoices.DISPATCHED:
+            return None
+        locked = Request.objects.select_for_update().get(pk=rq_instance.pk)
+        if not user_can_deliver(locked, user):
+            return None
+        store = delivery_destination_for(locked, lock=True, hold=True)
+        if destination_mode(store) == expected:
+            return None
+        logger.warning(
+            'rq.action.destination_changed', extra={'rq_id': locked.pk, 'user_id': user.pk},
+        )
+        return Response({
+            'error': True,
+            'status_code': status.HTTP_409_CONFLICT,
+            'detail': destination_changed_message(store),
+            'code': DESTINATION_CHANGED_CODE,
+            'delivery_destination': destination_data(store),
+        }, status=status.HTTP_409_CONFLICT)
+
     @extend_schema(
         tags=['requests'],
         summary='Execute workflow action',
@@ -257,12 +295,18 @@ class RequestViewSet(viewsets.ModelViewSet):
             'action': data['action'],
         }
 
+        # One transaction only when a mode was confirmed: its locks must reach the engine.
+        confirmed = data.get('expected_destination_mode')
         try:
-            approval = engine.execute(
-                action=data['action'],
-                comments=data.get('comments', ''),
-                extra_data=data.get('extra_data', {}),
-            )
+            with transaction.atomic() if confirmed else nullcontext():
+                changed = self._destination_changed(rq_instance, request.user, data)
+                if changed is not None:
+                    return changed
+                approval = engine.execute(
+                    action=data['action'],
+                    comments=data.get('comments', ''),
+                    extra_data=data.get('extra_data', {}),
+                )
         except WorkflowError as e:
             # Expected: invalid transition for the current state — warning only.
             logger.warning('rq.action.invalid', extra=action_ctx | {'reason': str(e.message)})

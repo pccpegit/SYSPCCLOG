@@ -20,6 +20,9 @@ Todos los cambios relevantes de SYSPCC se registran aquí. Formato [Keep a Chang
 - Historial de traslados con filtros y búsqueda, vista «Diferencias por conciliar» para Logística y exporte a Excel de ambos, con quién hizo cada paso y lo dado de baja (SYSPCC-047).
 - Kardex, Movimientos, Resumen y sus exportes identifican los envíos, recepciones, anulaciones y devoluciones de traslados, con su número y el otro almacén (SYSPCC-047).
 - Contadores de traslados por recibir y enviados en tránsito en el Dashboard del almacén, aviso de unidades con diferencia por conciliar y contador en el menú (SYSPCC-047).
+- Despachos de requerimientos al almacén de obra, **apagado por defecto**: el Jefe Logístico lo enciende obra por obra en «Almacenes» con «Recibir aquí los despachos de requerimientos». Desde entonces, lo que el Almacén Central entrega para un requerimiento de Operaciones de esa obra (por tandas, desde Salida o con el despacho del flujo) viaja como traslado con la misma guía `GR-`, y el almacenero de obra confirma lo que llegó en «Traslados» › «Por recibir» (SYSPCC-048).
+- Lo recibido queda como stock del almacén de obra y su entrega al trabajador se registra como un egreso de ese almacén (SYSPCC-048).
+- El traslado y el requerimiento se muestran enlazados: las pantallas de entrega avisan antes de enviar, el detalle del requerimiento lista sus traslados y la revisión de stock de Logística muestra, a título informativo, el stock del almacén de la obra (SYSPCC-048).
 
 ### Cambiado
 - Panel de administración (`/mgmt-panel/`): hay una sección Almacenes sin alta ni borrado; código, clase, proyecto y departamento no se editan. En stock, movimientos y despachos ya enlazados tampoco se editan los campos que determinan su almacén, y en el stock tampoco el ítem (SYSPCC-043).
@@ -39,6 +42,9 @@ Todos los cambios relevantes de SYSPCC se registran aquí. Formato [Keep a Chang
 - Una salida no puede tener otro almacén como destino: para eso se registra un traslado (SYSPCC-047).
 - No se puede desactivar un almacén con traslados en tránsito (SYSPCC-047).
 - Los indicadores de ingresos y egresos de hoy del Dashboard ya no cuentan los traslados (SYSPCC-047).
+- Con el interruptor encendido, una entrega se puede anular solo mientras su traslado siga en tránsito (se anulan juntos y el stock vuelve al Central); una vez recibida en obra ya no se anula. Ese traslado no se anula desde «Traslados» (SYSPCC-048).
+- Al conciliar un faltante de un traslado de requerimiento con «Devolver al origen», la cantidad vuelve a quedar pendiente de entrega solo si el requerimiento aún admite entregas (en stock o con calidad aprobada). Si ya fue despachado o avanzó, o si se elige «Dar de baja», sigue figurando como entregado. La conciliación queda en el historial del requerimiento (SYSPCC-048).
+- Los flujos de requerimientos no cambian: la confirmación de recepción en obra del flujo no exige ni reemplaza la recepción del traslado. Con el interruptor apagado, en requerimientos de Administración o en una obra sin almacén activo, se entrega como hasta ahora (SYSPCC-048).
 
 ### Corregido
 - Un carácter de control en una observación ya no rompe los exportes a Excel: se quita al exportar (SYSPCC-047).
@@ -54,6 +60,7 @@ Todos los cambios relevantes de SYSPCC se registran aquí. Formato [Keep a Chang
 - Antes: diagnóstico SQL de solo lectura y respaldo; desplegar fuera de horario y sin importaciones en curso. Después: correr `sync_warehouse_fk` a mano. La suma de filas repetidas no se deshace con el rollback. Detalle en `docs/08_Guia_Despliegue_DigitalOcean.md`, "Versiones con pasos propios de despliegue" (SYSPCC-043).
 - La ubicación libre y los documentos por almacén no añaden pasos ni migraciones (SYSPCC-046).
 - Traslados: la migración `warehouse.0017` solo añade tablas e índices y la aplica el predeploy. **El rollback es solo de imagen: nunca revertir a `0016` si ya se crearon traslados.** Detalle en `docs/08_Guia_Despliegue_DigitalOcean.md`, "Versiones con pasos propios de despliegue" (SYSPCC-047).
+- Despachos al almacén de obra: la migración `warehouse.0018` añade una columna con valor por defecto en la base. **No encender el interruptor durante el despliegue**, y antes de volver a una imagen anterior cerrar los traslados de requerimientos. Detalle en `docs/08_Guia_Despliegue_DigitalOcean.md`, "Versiones con pasos propios de despliegue" (SYSPCC-048).
 
 ## [1.1.0] - 2026-11-02
 

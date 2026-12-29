@@ -9,6 +9,8 @@ import { useToast } from '../../context/useToast';
 import useFileDownload from '../../hooks/useFileDownload';
 import useFocusFirstInvalid from '../../hooks/useFocusFirstInvalid';
 import HRDialog from '../../components/rrhh/HRDialog';
+import { TransferConfirm, TransferNotice, TransferResult } from '../../components/almacen/transfers/DeliveryTransfer';
+import { deliveryDestinationName, deliveryTransferName, expectedDestinationMode } from '../../utils/transfers';
 import {
   Banner, Card, Chip, EmptyBlock, ErrorBlock, Field, LoadingBlock, PageHeader, Stat,
 } from '../../components/almacen/ui';
@@ -195,7 +197,23 @@ function PickingTable({ items, canForm, quantities, lineErrors, onQuantity }) {
   );
 }
 
-function ReverseDialog({ rqId, delivery, onClose, onDone }) {
+/** Qué pasará al anular ESTA entrega, según cómo viajó (no según el modo actual de la obra). */
+function reversalEffect({ transfer }) {
+  const tail = 'Quedará una anulación en el historial. No se borra nada.';
+  return transfer
+    ? `Se anulará el traslado ${transfer.transfer_number} y lo enviado volverá al stock del Almacén Central. ${tail}`
+    : `Se devolverá al stock del Almacén Central lo entregado. ${tail}`;
+}
+
+/** Por qué una entrega que viajó como traslado no se puede anular. */
+const NO_REVERSE_REASONS = {
+  IN_TRANSIT: 'No se puede anular en la etapa actual del requerimiento o con su rol. La obra debe recibir el traslado indicando lo que llegó.',
+  RECEIVED: 'Ya se recibió en obra: esta entrega no se puede anular. Para devolver material, el almacén de obra debe registrar un traslado al Almacén Central.',
+  RECEIVED_WITH_DIFFERENCE: 'La obra cerró la recepción con diferencia: la entrega no se puede anular. Si la diferencia está pendiente y Logística elige «Devolver al origen», lo faltante podrá volver a entregarse.',
+  CANCELLED: 'No se puede anular: el traslado ya está anulado.',
+};
+
+function ReverseDialog({ rqId, delivery, onClose, onDone, onStale }) {
   const [reason, setReason] = useState('');
   const [date, setDate] = useState('');
   const [errors, setErrors] = useState({});
@@ -237,6 +255,7 @@ function ReverseDialog({ rqId, delivery, onClose, onDone }) {
       setServerMessage(d.message);
       showToast({ type: 'error', message: d.message, duration: 8000 });
       if (d.refresh) onDone(null, { refresh: true });
+      else if (d.stale) onStale();
     } finally {
       submittingRef.current = false;
       if (mounted.current) setSubmitting(false);
@@ -250,7 +269,7 @@ function ReverseDialog({ rqId, delivery, onClose, onDone }) {
       onClose={onClose}
       initialFocusRef={reasonRef}
       title={`Anular entrega ${delivery.dispatch_number}`}
-      description="Se devolverá al stock lo entregado y quedará una anulación en el historial. No se borra nada."
+      description={reversalEffect(delivery)}
     >
       <form onSubmit={handleSubmit} noValidate className="space-y-4">
         <Field label="Motivo de la anulación" required error={errors.reason} hint={`Entre 5 y ${REASON_MAX_LENGTH} caracteres.`}>
@@ -273,7 +292,7 @@ function ReverseDialog({ rqId, delivery, onClose, onDone }) {
             className={inputCls(!!errors.movement_date)}
           />
         </Field>
-        {serverMessage && <Banner tone="red">{serverMessage}</Banner>}
+        {serverMessage && <Banner tone="red" live="assertive">{serverMessage}</Banner>}
         <div className="flex flex-col-reverse sm:flex-row gap-3 pt-1">
           <button type="button" onClick={onClose} disabled={submitting} className={btnSecondary}>Cancelar</button>
           <button type="submit" aria-disabled={submitting || undefined} className={btnDanger}>
@@ -289,6 +308,13 @@ function ReverseDialog({ rqId, delivery, onClose, onDone }) {
 function DeliveryHistory({ deliveries, items, headingRef, onReverse }) {
   const download = useFileDownload();
   const numberById = new Map(deliveries.map((d) => [d.id, d.dispatch_number]));
+  const byId = new Map(deliveries.map((d) => [d.id, d]));
+  // Si la original no queda anulada, la reversa solo bajó lo que faltó al conciliar un traslado.
+  const reversalLabel = (d) => {
+    const of = d.reverses ? ` de ${numberById.get(d.reverses) ?? `#${d.reverses}`}` : '';
+    const original = byId.get(d.reverses);
+    return original && !original.reversed_by ? `Devolución parcial${of} (diferencia conciliada)` : `Anulación${of}`;
+  };
   const unitById = new Map(items.map((i) => [i.id, i.unit]));
   const newestFirst = [...deliveries].reverse();
   return (
@@ -314,7 +340,7 @@ function DeliveryHistory({ deliveries, items, headingRef, onReverse }) {
                 <span className="font-mono text-sm font-bold text-gray-900">{d.dispatch_number}</span>
                 {d.is_reversal && (
                   <Chip tone="red" icon={Undo2}>
-                    Anulación{d.reverses ? ` de ${numberById.get(d.reverses) ?? `#${d.reverses}`}` : ''}
+                    {reversalLabel(d)}
                   </Chip>
                 )}
                 {d.reversed_by && (
@@ -329,6 +355,20 @@ function DeliveryHistory({ deliveries, items, headingRef, onReverse }) {
                 <div><dt className="text-gray-500">Registrada</dt><dd className="font-medium text-gray-800">{formatStamp(d.dispatched_at) || '—'}</dd></div>
                 <div><dt className="text-gray-500">Responsable</dt><dd className="font-medium text-gray-800">{d.dispatched_by || '—'}</dd></div>
               </dl>
+              {d.transfer && !d.is_reversal && (
+                <div className="text-sm text-gray-700 space-y-1">
+                  <p>
+                    Traslado{' '}
+                    <Link to={`/almacen/traslados/${d.transfer.id}`} className="font-semibold font-mono underline">
+                      {d.transfer.transfer_number}
+                    </Link>
+                    : {d.transfer.status_display}
+                  </p>
+                  {!d.can_reverse && !d.reversed_by && NO_REVERSE_REASONS[d.transfer.status] && (
+                    <p className="text-xs text-gray-600">{NO_REVERSE_REASONS[d.transfer.status]}</p>
+                  )}
+                </div>
+              )}
               {d.notes && <p className="text-sm text-gray-600"><span className="text-gray-500">Notas: </span>{d.notes}</p>}
               <ul className="text-sm divide-y divide-gray-100 border border-gray-100 rounded-xl">
                 {d.lines.map((line) => (
@@ -394,11 +434,14 @@ function PickingScreen({ rqId }) {
   const [errors, setErrors] = useState(NO_ERRORS);
   const [submitting, setSubmitting] = useState(false);
   const [success, setSuccess] = useState('');
+  const [sentTransfer, setSentTransfer] = useState(null);
+  const [confirming, setConfirming] = useState(null);
   const [announce, setAnnounce] = useState('');
   const [reverseTarget, setReverseTarget] = useState(null);
   const submittingRef = useRef(false);
   const mounted = useRef(true);
   const historyHeadingRef = useRef(null);
+  const successRef = useRef(null);
   const { formRef, focusFirstInvalid } = useFocusFirstInvalid();
   const formId = useId();
 
@@ -414,6 +457,11 @@ function PickingScreen({ rqId }) {
       .catch((err) => { if (alive) setLoad({ status: 'error', picking: null, error: describePickingLoadError(err) }); });
     return () => { alive = false; };
   }, [rqId, reloadKey]);
+
+  // Con traslado, el foco va al resultado: trae el número y el enlace (en consumo no se mueve).
+  useEffect(() => {
+    if (sentTransfer) successRef.current?.focus();
+  }, [sentTransfer]);
 
   const retry = () => {
     setLoad({ status: 'loading', picking: null, error: null });
@@ -458,6 +506,7 @@ function PickingScreen({ rqId }) {
   const canForm = request.deliverable_state && request.can_deliver;
   const deliverable = items.filter((i) => i.can_deliver);
   const linesToSend = buildDeliveryLines(items, quantities);
+  const transferTo = deliveryDestinationName(picking);
 
   function setQuantity(itemId, value) {
     setQuantities((prev) => ({ ...prev, [itemId]: value }));
@@ -487,10 +536,11 @@ function PickingScreen({ rqId }) {
     setErrors(NO_ERRORS);
   }
 
-  async function handleSubmit(e) {
+  function handleSubmit(e) {
     e.preventDefault();
     if (submittingRef.current) return;
     setSuccess('');
+    setSentTransfer(null);
     const check = validateDeliveryForm({ items, quantities, date, notes, minDate });
     if (!check.hasLines && Object.keys(check.fieldErrors).length === 0) {
       const message = 'Indique la cantidad a entregar en al menos una línea.';
@@ -509,15 +559,22 @@ function PickingScreen({ rqId }) {
       return;
     }
     setErrors(NO_ERRORS);
+    const payload = {
+      lines: buildDeliveryLines(items, quantities),
+      ...(date ? { movement_date: date } : {}),
+      ...(notes.trim() ? { notes: notes.trim() } : {}),
+    };
+    // Si viaja como traslado, se confirma antes: la obra tendrá que recibirlo.
+    if (transferTo) setConfirming(payload);
+    else sendDelivery(payload);
+  }
+
+  async function sendDelivery(payload) {
+    if (submittingRef.current) return;
     submittingRef.current = true;
     setSubmitting(true);
     try {
-      const payload = {
-        lines: buildDeliveryLines(items, quantities),
-        ...(date ? { movement_date: date } : {}),
-        ...(notes.trim() ? { notes: notes.trim() } : {}),
-      };
-      const { data } = await deliverRqItems(rqId, payload);
+      const { data } = await deliverRqItems(rqId, { ...payload, ...expectedDestinationMode(picking) });
       if (!mounted.current) return;
       setLoad({ status: 'ready', picking: data.picking, error: null });
       resetForm();
@@ -525,12 +582,19 @@ function PickingScreen({ rqId }) {
       const guideNumber = data.delivery?.dispatch_guide_number;
       const message = `Entrega${number ? ` ${number}` : ''} registrada${guideNumber ? ` con la guía ${guideNumber}` : ''}.`;
       setSuccess(message);
-      setAnnounce(message);
+      setSentTransfer(data.transfer ?? null);
+      setAnnounce(data.transfer
+        ? `${message} Traslado ${data.transfer.transfer_number} en tránsito hacia ${deliveryTransferName(data.transfer)}.`
+        : message);
     } catch (err) {
       const d = describeDeliveryError(err);
       if (!mounted.current) return;
       setErrors({ lines: d.lineErrors, fields: d.fieldErrors, message: d.message });
       if (d.minDate) setMinDate(d.minDate);
+      if (d.destination) {
+        setLoad((prev) => ({ ...prev, picking: { ...prev.picking, delivery_destination: d.destination } }));
+        setAnnounce(d.message);
+      }
       showToast({ type: 'error', message: d.message, duration: 8000 });
       focusFirstInvalid();
       if (d.refresh) reloadPicking();
@@ -551,6 +615,7 @@ function PickingScreen({ rqId }) {
     const number = data?.delivery?.dispatch_number;
     const message = `Entrega anulada${number ? `: se registró la anulación ${number}` : ''}.`;
     setSuccess(message);
+    setSentTransfer(null);
     setAnnounce(message);
     // El botón que abrió el diálogo desaparece (la entrega ya está anulada): el foco va al historial.
     setTimeout(() => historyHeadingRef.current?.focus(), 0);
@@ -592,7 +657,14 @@ function PickingScreen({ rqId }) {
       {/* Región viva siempre montada: el texto se escribe después (se anuncia de forma fiable). */}
       <p aria-live="polite" className="sr-only">{announce}</p>
 
-      {success && <Banner tone="emerald">{success}</Banner>}
+      {success && (
+        <div ref={successRef} tabIndex={-1} className="rounded-xl focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-600">
+          <Banner tone="emerald">
+            {success}
+            <TransferResult transfer={sentTransfer} className="mt-1" />
+          </Banner>
+        </div>
+      )}
 
       {!request.deliverable_state && (
         <Banner tone="blue">
@@ -639,6 +711,7 @@ function PickingScreen({ rqId }) {
           <Card className="p-4 sm:p-6 space-y-4">
             <h2 className="text-base font-bold text-gray-900 font-display">Registrar entrega parcial</h2>
             <p className="text-xs text-gray-600">El N° de guía se genera automáticamente al registrar la entrega.</p>
+            <TransferNotice name={transferTo} id={`${formId}-transfer`} />
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <Field label="Fecha de la entrega" error={errors.fields.movement_date}>
                 <input
@@ -663,7 +736,12 @@ function PickingScreen({ rqId }) {
             </div>
             {errors.message && <Banner tone="red">{errors.message}</Banner>}
             <div className="flex flex-wrap items-center gap-3">
-              <button type="submit" aria-disabled={submitting || undefined} className={btnPrimary}>
+              <button
+                type="submit"
+                aria-disabled={submitting || undefined}
+                aria-describedby={transferTo ? `${formId}-transfer` : undefined}
+                className={btnPrimary}
+              >
                 {submitting ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <Truck size={16} aria-hidden="true" />}
                 {submitting ? 'Registrando…' : 'Registrar entrega'}
               </button>
@@ -689,10 +767,18 @@ function PickingScreen({ rqId }) {
           key={reverseTarget.id}
           rqId={rqId}
           delivery={reverseTarget}
+          onStale={reloadPicking}
           onClose={() => setReverseTarget(null)}
           onDone={handleReverseDone}
         />
       )}
+      <TransferConfirm
+        open={Boolean(confirming)}
+        name={transferTo}
+        lines={confirming?.lines.length ?? 0}
+        onCancel={() => setConfirming(null)}
+        onConfirm={() => { const payload = confirming; setConfirming(null); sendDelivery(payload); }}
+      />
     </div>
   );
 }

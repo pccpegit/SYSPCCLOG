@@ -39,6 +39,15 @@ class Warehouse(models.Model):
         help_text=_('Solo para almacenes de oficina.'),
     )
     is_active = models.BooleanField(_('activo'), default=True)
+    # SYSPCC-048. Only a PROJECT warehouse uses it. ``db_default``: the previous release keeps
+    # inserting warehouses without knowing the column while a deployment runs.
+    receives_request_deliveries = models.BooleanField(
+        _('recibe los despachos de requerimientos'), default=False, db_default=False,
+        help_text=_(
+            'Si está activo, lo que el Almacén Central entrega para un requerimiento de '
+            'Operaciones de esta obra viaja como traslado a este almacén.'
+        ),
+    )
     created_by = models.ForeignKey(
         'core.User',
         on_delete=models.SET_NULL,

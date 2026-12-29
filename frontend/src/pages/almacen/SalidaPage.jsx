@@ -19,6 +19,8 @@ import ItemCombobox from '../../components/almacen/ItemCombobox';
 import RqCombobox from '../../components/almacen/RqCombobox';
 import RqDeliveryLines from '../../components/almacen/RqDeliveryLines';
 import WorkerCombobox from '../../components/almacen/WorkerCombobox';
+import { TransferConfirm, TransferNotice, TransferResult } from '../../components/almacen/transfers/DeliveryTransfer';
+import { deliveryDestinationName, expectedDestinationMode } from '../../utils/transfers';
 import { SiteLocationChip, LocationChip } from '../../components/almacen/chips';
 import { Banner, Card, ErrorBlock, Field, FocusHeading, LoadingBlock, PageHeader } from '../../components/almacen/ui';
 import { btnPrimary, btnSecondary, inputCls } from '../../components/almacen/uiStyles';
@@ -119,6 +121,7 @@ function SalidaForm() {
   const [duplicateExit, setDuplicateExit] = useState(false);
   const [clearOpen, setClearOpen] = useState(false);
   const [result, setResult] = useState(null);
+  const [confirming, setConfirming] = useState(null);
   const inFlight = useRef(false);
   const addButtonRef = useRef(null);
   const { formRef, focusFirstInvalid } = useFocusFirstInvalid();
@@ -131,6 +134,7 @@ function SalidaForm() {
   const rqStatus = !rq ? 'idle' : (rqLoad.key === rqKey ? rqLoad.status : 'loading');
   const rqPicking = rqReady ? rqLoad.picking : null;
   const rqCanDeliver = Boolean(rqPicking?.request?.deliverable_state && rqPicking?.request?.can_deliver);
+  const transferTo = deliveryDestinationName(rqPicking);
 
   const loadCatalog = useCallback(async () => {
     try {
@@ -369,15 +373,27 @@ function SalidaForm() {
       return;
     }
 
+    const payload = {
+      lines: check.lines,
+      movement_date: header.movement_date,
+      ...(notes ? { notes } : {}),
+    };
+    // Si viaja como traslado, se confirma antes: la obra tendrá que recibirlo.
+    if (transferTo) {
+      setSubmitError('');
+      setConfirming(payload);
+      return;
+    }
+    await sendRq(payload);
+  };
+
+  const sendRq = async (payload) => {
+    if (inFlight.current) return;
     inFlight.current = true;
     setSaving(true);
     setSubmitError('');
     try {
-      const { data } = await deliverRqItems(rqId, {
-        lines: check.lines,
-        movement_date: header.movement_date,
-        ...(notes ? { notes } : {}),
-      });
+      const { data } = await deliverRqItems(rqId, { ...payload, ...expectedDestinationMode(rqPicking) });
       const delivery = data?.delivery ?? {};
       const guideNumber = delivery.dispatch_guide_number ?? '';
       const groupNumber = delivery.dispatch_number ?? '';
@@ -387,14 +403,18 @@ function SalidaForm() {
         groupNumber,
         guideNumber,
         movementId: delivery.first_movement_id,
-        count: check.lines.length,
+        count: payload.lines.length,
         employee: false,
         rq: { id: rqId, number: rq.rq_number },
+        transfer: data?.transfer ?? null,
       });
     } catch (err) {
       const d = describeDeliveryError(err);
       if (warehouseErrorCode(err)) d.message = describe(err, d.message);
       setRqLineErrors(d.lineErrors);
+      if (d.destination) {
+        setRqLoad((prev) => ({ ...prev, picking: { ...prev.picking, delivery_destination: d.destination } }));
+      }
       if (d.fieldErrors.movement_date) setErrors((prev) => ({ ...prev, movement_date: d.fieldErrors.movement_date }));
       if (d.minDate) setMinDate(d.minDate);
       setSubmitError(d.message);
@@ -464,7 +484,7 @@ function SalidaForm() {
           <div className="w-16 h-16 rounded-2xl bg-rose-50 dark:bg-rose-500/10 flex items-center justify-center mx-auto mb-5">
             <CheckCircle size={32} className="text-rose-500" aria-hidden="true" />
           </div>
-          <FocusHeading>{result.employee || result.rq ? 'Entrega registrada' : 'Egreso registrado'}</FocusHeading>
+          <FocusHeading aria-describedby={result.transfer ? 'salida-transfer-result' : undefined}>{result.employee || result.rq ? 'Entrega registrada' : 'Egreso registrado'}</FocusHeading>
           <p className="text-sm text-gray-600 mb-1">Almacén: <strong>{scopeName}</strong></p>
           <p className="text-sm text-gray-600">
             {result.count} {result.count === 1 ? 'ítem' : 'ítems'}
@@ -482,6 +502,7 @@ function SalidaForm() {
               <p className="mt-1 text-xs text-gray-600">Se generó automáticamente. Es un documento interno; no reemplaza la guía de remisión electrónica.</p>
             </div>
           )}
+          <TransferResult id="salida-transfer-result" transfer={result.transfer} className="mt-3 text-sm text-gray-700" />
           {result.rq && (
             <p className="mt-3 text-xs text-gray-600">
               Lo entregado ya descuenta lo pendiente y actualiza el avance en el Master de RQ.{' '}
@@ -723,6 +744,8 @@ function SalidaForm() {
         </Card>
         )}
 
+        {rqReady && rqCanDeliver && <TransferNotice name={transferTo} id="salida-transfer-notice" />}
+
         {errorCount > 0 && (
           <Banner tone="red" live="assertive">
             Revise {errorCount} {errorCount === 1 ? 'campo marcado' : 'campos marcados'} en rojo antes de registrar.
@@ -755,7 +778,7 @@ function SalidaForm() {
           )}
           <button
             type="submit"
-            aria-describedby={REGISTERING_IN_ID}
+            aria-describedby={rq && transferTo ? `${REGISTERING_IN_ID} salida-transfer-notice` : REGISTERING_IN_ID}
             aria-disabled={submitBlocked}
             className={`${btnPrimary} sm:ml-auto`}
           >
@@ -781,6 +804,13 @@ function SalidaForm() {
           </p>
         )}
       </form>
+      <TransferConfirm
+        open={Boolean(confirming)}
+        name={transferTo}
+        lines={confirming?.lines.length ?? 0}
+        onCancel={() => setConfirming(null)}
+        onConfirm={() => { const payload = confirming; setConfirming(null); sendRq(payload); }}
+      />
 
       <ClearFormDialog
         open={clearOpen}

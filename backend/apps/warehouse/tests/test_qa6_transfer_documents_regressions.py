@@ -217,7 +217,8 @@ def test_reimporting_the_workbook_after_transfers_changes_nothing(world):
     from .import_workbooks import standard_workbook
     from .test_import_confirm import confirm, preview
 
-    confirm(preview(standard_workbook(), world.central_keeper), world.central_keeper)
+    book = standard_workbook()      # the same bytes both times: openpyxl stamps the current second
+    confirm(preview(book, world.central_keeper), world.central_keeper)
     item = Inventory.objects.exclude(pk__in=[world.helmet.pk, world.cable.pk]).filter(
         stocks__warehouse=world.central, stocks__quantity__gte=1,
     ).first()
@@ -230,7 +231,7 @@ def test_reimporting_the_workbook_after_transfers_changes_nothing(world):
 
     before = total()
     with pytest.raises(ImportConflict):            # the same book is refused, transfers or not
-        preview(standard_workbook(), world.central_keeper)
+        preview(book, world.central_keeper)
     assert total() == before
 
 

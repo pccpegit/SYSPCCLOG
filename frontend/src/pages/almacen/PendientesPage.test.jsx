@@ -252,3 +252,43 @@ describe('PendientesPage — almacén de obra (SYSPCC-045)', () => {
     expect(await screen.findByRole('button', { name: /actualizar registros/i })).toBeInTheDocument();
   });
 });
+
+describe('PendientesPage — despacho con traslado (SYSPCC-048)', () => {
+  async function openPanel(detail) {
+    requests.getRequest.mockResolvedValue({ data: detail });
+    const user = userEvent.setup();
+    renderWithProviders(<PendientesPage />);
+    await user.click(await screen.findByRole('button', { name: 'Gestionar RQ-2026-0007' }));
+    const dialog = await screen.findByRole('dialog');
+    await within(dialog).findByLabelText('Registrar despacho');
+    return dialog;
+  }
+
+  it('avisa antes de despachar cuando la obra recibe por traslado', async () => {
+    const dialog = await openPanel({
+      ...RQ_DETAIL, delivery_destination: { mode: 'TRANSFER', warehouse: { name: OBRA_A.name } },
+    });
+    expect(dialog).toHaveTextContent(`viajará como traslado hacia el almacén «${OBRA_A.name}»`);
+  });
+
+  it('envía el modo visto; si cambió, no registra, actualiza el aviso y pide confirmar de nuevo', async () => {
+    requests.performAction.mockRejectedValueOnce({ response: { status: 409, data: {
+      code: 'DELIVERY_DESTINATION_CHANGED', detail: 'x',
+      delivery_destination: { mode: 'TRANSFER', warehouse: { name: OBRA_A.name } },
+    } } }).mockResolvedValue({ data: {} });
+    const dialog = await openPanel({ ...RQ_DETAIL, delivery_destination: { mode: 'CONSUMPTION' } });
+    const user = userEvent.setup();
+    const submit = within(dialog).getByRole('button', { name: 'Registrar despacho' });
+    await user.click(submit);
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(`Ahora esta entrega viajará como traslado hacia el almacén «${OBRA_A.name}»`);
+    expect(dialog).toHaveTextContent('deberá confirmar la recepción');
+    expect(requests.performAction).toHaveBeenLastCalledWith(7, expect.objectContaining({ expected_destination_mode: 'CONSUMPTION' }));
+    await user.click(submit);
+    await waitFor(() => expect(requests.performAction).toHaveBeenLastCalledWith(7, expect.objectContaining({ expected_destination_mode: 'TRANSFER' })));
+  });
+
+  it('en consumo directo no menciona traslados', async () => {
+    const dialog = await openPanel({ ...RQ_DETAIL, delivery_destination: { mode: 'CONSUMPTION' } });
+    expect(dialog).not.toHaveTextContent(/traslado/i);
+  });
+});

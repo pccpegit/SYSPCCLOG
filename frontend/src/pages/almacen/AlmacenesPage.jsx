@@ -168,6 +168,42 @@ function RenameDialog({ warehouse, onClose, onSaved }) {
   );
 }
 
+/** SYSPCC-048: interruptor de un almacén de obra. El estado va en texto además de la posición. */
+function DeliveriesSwitch({ warehouse, busy, saving, onToggle }) {
+  const on = Boolean(warehouse.receives_request_deliveries);
+  const stateId = `deliveries-state-${warehouse.id}`;
+  return (
+    <div className="min-w-[13rem]">
+      <button
+        type="button"
+        role="switch"
+        aria-checked={on}
+        aria-label={`Recibir aquí los despachos de requerimientos: ${warehouse.name}`}
+        aria-describedby={warehouse.is_active ? undefined : stateId}
+        aria-disabled={busy || undefined}
+        onClick={onToggle}
+        className="group inline-flex min-h-11 items-center gap-3 rounded-lg text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 dark:focus-visible:outline-emerald-400 aria-disabled:opacity-60"
+      >
+        <span
+          aria-hidden="true"
+          className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border transition-colors ${on ? 'bg-emerald-700 border-emerald-700' : 'bg-gray-200 border-gray-500 dark:bg-white/10'}`}
+        >
+          <span className={`absolute left-0 top-0.5 h-4.5 w-4.5 rounded-full bg-[#fff] shadow ring-1 ring-black/10 transition-transform ${on ? 'translate-x-5' : 'translate-x-0.5'}`} />
+        </span>
+        <span className="text-xs text-gray-700">
+          Recibir aquí los despachos de requerimientos
+          <span className="block font-bold text-gray-900">
+            {saving ? 'Guardando…' : on ? 'Encendido' : 'Apagado'}
+          </span>
+        </span>
+      </button>
+      {!warehouse.is_active && (
+        <p id={stateId} className="text-xs text-gray-500">No se aplica mientras el almacén esté desactivado.</p>
+      )}
+    </div>
+  );
+}
+
 /** Administración de almacenes (SYSPCC-045, solo Jefe Logístico; el servidor lo valida). */
 export default function AlmacenesPage() {
   const { isSuperUser } = useAuth();
@@ -179,6 +215,8 @@ export default function AlmacenesPage() {
   const [creating, setCreating] = useState(false);
   const [renaming, setRenaming] = useState(null);
   const [toggling, setToggling] = useState(null);
+  const [routing, setRouting] = useState(null);
+  const [routingId, setRoutingId] = useState(null);
   const [actionError, setActionError] = useState('');
   const inFlight = useRef(false);
   const seq = useRef(0);
@@ -225,6 +263,32 @@ export default function AlmacenesPage() {
     }
   };
 
+  const toggleDeliveries = async () => {
+    const target = routing;
+    setRouting(null);
+    if (!target || inFlight.current) return;
+    const on = !target.receives_request_deliveries;
+    inFlight.current = true;
+    setRoutingId(target.id);
+    setActionError('');
+    try {
+      await updateWarehouse(target.id, { receives_request_deliveries: on });
+      // El interruptor cambia al instante; la recarga confirma lo guardado.
+      setList((prev) => ({
+        ...prev,
+        rows: prev.rows.map((w) => (w.id === target.id ? { ...w, receives_request_deliveries: on } : w)),
+      }));
+      saved(on
+        ? `«${target.name}» recibirá los despachos de requerimientos${target.is_active ? '' : ' cuando esté activo'}.`
+        : `Las entregas de requerimientos de «${target.name}» vuelven a ser consumo directo.`);
+    } catch (err) {
+      setActionError(`${target.name}: ${describe(err, 'No se pudo cambiar el interruptor. Intente nuevamente.')}`);
+    } finally {
+      inFlight.current = false;
+      setRoutingId(null);
+    }
+  };
+
   return (
     <div className="space-y-5 max-w-6xl mx-auto">
       <PageHeader
@@ -266,6 +330,7 @@ export default function AlmacenesPage() {
                   <th scope="col" className={`${thCls} hidden md:table-cell`}>Proyecto</th>
                   <th scope="col" className={`${thCls} text-right`}>Ítems con stock</th>
                   <th scope="col" className={thCls}>Estado</th>
+                  <th scope="col" className={thCls}>Despachos de requerimientos</th>
                   <th scope="col" className={thCls}>Acciones</th>
                 </tr>
               </thead>
@@ -283,6 +348,11 @@ export default function AlmacenesPage() {
                       {w.is_active
                         ? <Chip tone="emerald" icon={CheckCircle}>Activo</Chip>
                         : <Chip tone="gray" icon={XCircle}>Desactivado</Chip>}
+                    </td>
+                    <td className="px-4 py-3">
+                      {w.kind === 'PROJECT'
+                        ? <DeliveriesSwitch warehouse={w} busy={routingId !== null} saving={routingId === w.id} onToggle={() => { if (!inFlight.current) setRouting(w); }} />
+                        : <span className="text-xs text-gray-500">No aplica</span>}
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex flex-wrap gap-2">
@@ -337,6 +407,39 @@ export default function AlmacenesPage() {
         onCancel={() => setToggling(null)}
         onConfirm={toggle}
       />
+      <ConfirmModal
+        isOpen={Boolean(routing)}
+        title={routing?.receives_request_deliveries
+          ? `¿Dejar de recibir en «${routing?.name}» los despachos de requerimientos?`
+          : `¿Recibir en «${routing?.name}» los despachos de requerimientos?`}
+        message={routing?.receives_request_deliveries
+          ? `Las entregas del Almacén Central a los requerimientos de la obra de «${routing?.name}» volverán a registrarse como consumo directo.`
+          : `Cambia cómo se registran las entregas del Almacén Central a los requerimientos de Operaciones de la obra de «${routing?.name}».`}
+        confirmText={routing?.receives_request_deliveries ? 'Apagar' : 'Encender'}
+        confirmColor="bg-emerald-700 hover:bg-emerald-800"
+        onCancel={() => setRouting(null)}
+        onConfirm={toggleDeliveries}
+      >
+        {routing?.receives_request_deliveries ? (
+          <ul className="list-disc pl-5 space-y-1 text-sm text-gray-600">
+            <li>Las nuevas entregas no ingresarán al stock de la obra.</li>
+            <li>Los traslados ya creados no cambian. Lo que está en tránsito debe recibirse igual.</li>
+          </ul>
+        ) : (
+          <>
+            <ul className="list-disc pl-5 space-y-1 text-sm text-gray-600">
+              <li><strong>Quien entrega (Central):</strong> el stock del Central baja como hoy. Las entregas dejarán de contarse como consumo: viajarán como traslado.</li>
+              <li><strong>Quien recibe (obra):</strong> el almacenero de obra deberá confirmar la recepción en Traslados → Por recibir.</li>
+              <li><strong>Stock de la obra:</strong> lo recibido quedará como stock del almacén de obra. Para dárselo a un trabajador, el almacén de obra registrará un egreso.</li>
+              <li><strong>Anulaciones:</strong> una entrega ya recibida en obra no se podrá anular.</li>
+              <li><strong>Lo ya entregado</strong> no cambia.</li>
+            </ul>
+            {routing && !routing.is_active && (
+              <p className="mt-2 text-sm text-gray-600">Se aplicará cuando el almacén esté activo.</p>
+            )}
+          </>
+        )}
+      </ConfirmModal>
     </div>
   );
 }

@@ -407,8 +407,9 @@ class TestWarehouseIdentity:
         central = set(model_admin.get_readonly_fields(request, get_central_warehouse()))
         site = set(model_admin.get_readonly_fields(request, resolve_legacy_warehouse('SITE', project)))
 
-        assert central == identity | {'is_active'}
-        assert site == identity
+        switch = {'receives_request_deliveries'}     # SYSPCC-048: only the chief, through the API
+        assert central == identity | switch | {'is_active'}
+        assert site == identity | switch
         assert model_admin.get_readonly_fields(request, None) == []
 
     def test_posting_the_central_change_form_cannot_alter_it(self, client, superuser):

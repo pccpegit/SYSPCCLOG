@@ -41,8 +41,16 @@ function valueCellFor(labelText) {
   return labelEl.closest('td').nextElementSibling;
 }
 
+// The whole form re-renders on every keystroke: typing letter by letter made the long tests
+// spend most of the 5 s test budget on a loaded machine. These tests care about the resulting
+// value and payload, not about keystrokes, so each field receives its text in one input event.
+async function enterText(user, element, text) {
+  await user.click(element);
+  await user.paste(text);
+}
+
 async function fillHeader(user, { area = 'OP' } = {}) {
-  await user.type(within(valueCellFor('N° Requerimiento:')).getByRole('textbox'), '020');
+  await enterText(user, within(valueCellFor('N° Requerimiento:')).getByRole('textbox'), '020');
   await user.selectOptions(within(valueCellFor('Área (departamento):')).getByRole('combobox'), 'Producción');
   if (area) await user.selectOptions(screen.getByLabelText(/Área del RQ/), area);
   fireEvent.change(within(valueCellFor('Fecha entrega:')).getByDisplayValue(''), { target: { value: '2026-12-31' } });
@@ -50,15 +58,18 @@ async function fillHeader(user, { area = 'OP' } = {}) {
 
 async function fillOffCatalog(user, n, description, source = 'UTILES', quantity = '1') {
   await user.click(screen.getByLabelText(`Ítem ${n}: Fuera de catálogo`));
-  await user.type(screen.getByLabelText(`Descripción del ítem ${n} fuera de catálogo`), description);
+  await enterText(user, screen.getByLabelText(`Descripción del ítem ${n} fuera de catálogo`), description);
   await user.selectOptions(screen.getByLabelText(`Fuente del ítem ${n}`), source);
-  if (quantity) await user.type(screen.getByLabelText(`Cantidad del ítem ${n}`), quantity);
+  if (quantity) await enterText(user, screen.getByLabelText(`Cantidad del ítem ${n}`), quantity);
 }
 
 async function pickProduct(user, n, text, product) {
   requestsApi.searchRequestCatalog.mockResolvedValue({ data: { count: 1, results: [product] } });
-  await user.type(screen.getByRole('combobox', { name: new RegExp(`catálogo para el ítem ${n}$`) }), text);
-  await user.click(await screen.findByRole('option', { name: new RegExp(product.product_code) }));
+  // By label and text, not by role: a role query walks the whole (large) form computing
+  // accessible names, and findByRole repeats that on every change while it waits.
+  await enterText(user, screen.getByLabelText(new RegExp(`catálogo para el ítem ${n}$`), { selector: 'input' }), text);
+  const code = await screen.findByText(new RegExp(product.product_code));
+  await user.click(code.closest('[role="option"]'));
 }
 
 const submitButton = () => screen.getByRole('button', { name: /enviar requerimiento/i });
@@ -93,7 +104,7 @@ describe('RequestCreatePage — filas', () => {
 
     await fillOffCatalog(user, 2, 'Servicio de flete', 'EQUIPOS');       // line 1 of the payload
     await pickProduct(user, 6, 'casco', CASCO);                           // line 2 of the payload
-    await user.type(screen.getByLabelText('Cantidad del ítem 6'), '4');
+    await enterText(user, screen.getByLabelText('Cantidad del ítem 6'), '4');
     await user.click(submitButton());
     await screen.findByText('Requerimiento enviado exitosamente. El Excel se ha descargado.');
 

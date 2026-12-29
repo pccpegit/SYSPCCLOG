@@ -201,7 +201,13 @@ def dispatch_aggregates(item_ids) -> dict:
     La última entrega vigente es la de mayor fecha operativa (MovementGroup.movement_date; si
     falta, la fecha de registro) entre las que no son reversa ni fueron anuladas por una reversa.
     """
-    active = Q(dispatch__reverses__isnull=True, dispatch__reversals__isnull=True)
+    # Annulled = a reversal of that delivery returns the whole line (a settled transfer
+    # difference returns only part of it, SYSPCC-048).
+    annulled = WarehouseDispatchItem.objects.filter(
+        dispatch__reverses=OuterRef('dispatch'), request_item=OuterRef('request_item'),
+        quantity_dispatched__gte=OuterRef('quantity_dispatched'),
+    )
+    active = Q(dispatch__reverses__isnull=True) & ~Q(Exists(annulled))
     grouped = (
         WarehouseDispatchItem.objects.filter(request_item_id__in=item_ids)
         .values('request_item_id')
@@ -488,8 +494,11 @@ def deliveries_of(item: RequestItem) -> list:
 
 def active_deliveries(events: list) -> list:
     """Entregas vigentes: ni reversas ni entregas ya anuladas por una reversa."""
-    annulled = {event.reverses for event in events if event.is_reversal}
-    return [e for e in events if not e.is_reversal and e.dispatch_id not in annulled]
+    returned = {event.reverses: -event.quantity for event in events if event.is_reversal}
+    return [
+        e for e in events
+        if not e.is_reversal and (e.dispatch_id not in returned or returned[e.dispatch_id] < e.quantity)
+    ]
 
 
 def _guides(events: list) -> list:

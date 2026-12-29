@@ -47,6 +47,15 @@ class WarehouseProtected(APIException):
     default_code = 'WAREHOUSE_PROTECTED'
 
 
+class RequestDeliveriesProjectOnly(APIException):
+    status_code = status.HTTP_400_BAD_REQUEST
+    default_detail = (
+        'Solo un almacén de obra puede recibir los despachos de requerimientos. Active esta '
+        'opción en el almacén de obra del proyecto.'
+    )
+    default_code = 'REQUEST_DELIVERIES_PROJECT_ONLY'
+
+
 def _with_stock(warehouse: Warehouse):
     return InventoryStock.objects.filter(stock_rows_q([warehouse]), quantity__gt=0)
 
@@ -107,13 +116,21 @@ def create_project_warehouse(*, project: Project, name: str, user) -> Warehouse:
 
 
 @transaction.atomic
-def update_warehouse(warehouse: Warehouse, *, user, name=None, is_active=None) -> Warehouse:
+def update_warehouse(
+    warehouse: Warehouse, *, user, name=None, is_active=None, receives_request_deliveries=None,
+) -> Warehouse:
     """
-    Rename and/or (de)activate. The row is locked so the stock check and the change are one: stock
+    Rename, (de)activate and/or switch the reception of request deliveries (SYSPCC-048). The row is locked so the stock check and the change are one: stock
     writes hold it shared (``lock_warehouse_shared``). ``no_key`` does not block foreign keys.
     """
     warehouse = Warehouse.objects.select_for_update(no_key=True).get(pk=warehouse.pk)
     changed = []
+    if receives_request_deliveries is not None:
+        if warehouse.kind != WarehouseKindChoices.PROJECT:
+            raise RequestDeliveriesProjectOnly()
+        if receives_request_deliveries != warehouse.receives_request_deliveries:
+            warehouse.receives_request_deliveries = receives_request_deliveries
+            changed.append('receives_request_deliveries')
     if is_active is not None and is_active != warehouse.is_active:
         if not is_active:
             if warehouse.kind == WarehouseKindChoices.CENTRAL:
@@ -134,7 +151,9 @@ def update_warehouse(warehouse: Warehouse, *, user, name=None, is_active=None) -
     if changed:
         warehouse.save(update_fields=changed + ['updated_at'])
         logger.info(
-            'warehouse.updated warehouse_id=%s fields=%s is_active=%s user_id=%s',
-            warehouse.pk, ','.join(changed), warehouse.is_active, user.pk,
+            'warehouse.updated warehouse_id=%s fields=%s is_active=%s receives_request_deliveries=%s '
+            'user_id=%s',
+            warehouse.pk, ','.join(changed), warehouse.is_active,
+            warehouse.receives_request_deliveries, user.pk,
         )
     return warehouse

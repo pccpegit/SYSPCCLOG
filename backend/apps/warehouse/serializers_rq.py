@@ -9,6 +9,8 @@ from decimal import Decimal
 from django.utils import timezone
 from rest_framework import serializers
 
+from apps.warehouse.services.request_deliveries import CONSUMPTION, TRANSFER
+
 MAX_DELIVERY_LINES = 200
 QUANTITY_FIELD = {'max_digits': 12, 'decimal_places': 3}
 
@@ -34,6 +36,10 @@ class DeliverInputSerializer(_OperationalDateMixin, serializers.Serializer):
     lines = DeliveryLineInputSerializer(many=True, allow_empty=False, max_length=MAX_DELIVERY_LINES)
     movement_date = serializers.DateField(required=False)
     notes = serializers.CharField(max_length=300, required=False, allow_blank=True, default='')
+    # SYSPCC-048: the mode the user confirmed; a different real mode answers 409.
+    expected_destination_mode = serializers.ChoiceField(
+        choices=[CONSUMPTION, TRANSFER], required=False,
+    )
 
     def validate_lines(self, lines):
         ids = [line['request_item_id'] for line in lines]
@@ -97,6 +103,8 @@ class DeliverySerializer(serializers.Serializer):
     reversed_by = serializers.IntegerField(allow_null=True)
     notes = serializers.CharField(allow_blank=True)
     can_reverse = serializers.BooleanField()
+    # null (consumption) or {id, transfer_number, status, status_display}
+    transfer = serializers.DictField(allow_null=True)
     lines = DeliveryLineSerializer(many=True)
 
 
@@ -126,6 +134,8 @@ class PickingSummarySerializer(serializers.Serializer):
 
 class PickingSerializer(serializers.Serializer):
     request = PickingRequestSerializer()
+    # {"mode": "CONSUMPTION"} | {"mode": "TRANSFER", "warehouse": {id, code, name, kind}}
+    delivery_destination = serializers.DictField()
     items = PickingItemSerializer(many=True)
     summary = PickingSummarySerializer()
     deliveries = DeliverySerializer(many=True)
@@ -136,6 +146,8 @@ class DeliveryResultSerializer(serializers.Serializer):
 
     delivery = DeliverySerializer()
     picking = PickingSerializer()
+    # `deliver` only: {id, transfer_number, status, status_display, destination} or null.
+    transfer = serializers.DictField(required=False, allow_null=True)
 
 
 class DeliverableRequestSerializer(serializers.Serializer):

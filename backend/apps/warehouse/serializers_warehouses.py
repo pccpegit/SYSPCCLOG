@@ -41,7 +41,9 @@ class WarehouseDetailSerializer(WarehouseSerializer):
     items_with_stock = serializers.SerializerMethodField()
 
     class Meta(WarehouseSerializer.Meta):
-        fields = WarehouseSerializer.Meta.fields + ['items_with_stock', 'created_at']
+        fields = WarehouseSerializer.Meta.fields + [
+            'items_with_stock', 'created_at', 'receives_request_deliveries',
+        ]
 
     def get_items_with_stock(self, obj) -> int:
         return self.context['items_with_stock'][obj.pk]
@@ -72,3 +74,4 @@ class WarehouseUpdateSerializer(serializers.Serializer):
         },
     )
     is_active = serializers.BooleanField(required=False)
+    receives_request_deliveries = serializers.BooleanField(required=False)

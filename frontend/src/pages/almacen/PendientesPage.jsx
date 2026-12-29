@@ -6,6 +6,8 @@ import {
   CheckCircle, Loader2, Lock, Truck,
 } from 'lucide-react';
 import { getPendingRequests, getPendingCount } from '../../api/almacen';
+import { DispatchTransferNotice, PendingSiteReception } from '../../components/almacen/transfers/DeliveryTransfer';
+import { deliveryDestinationName, destinationChange, expectedDestinationMode } from '../../utils/transfers';
 import { getRequest, getAvailableActions, performAction } from '../../api/requests';
 import { useAuth } from '../../context/useAuth';
 import { useToast } from '../../context/useToast';
@@ -118,11 +120,18 @@ function ActionPanel({ rq: card, actingRole, consult, onClose, onSuccess }) {
     setSubmitting(true);
     setError('');
     try {
-      await performAction(rqId, { action: selected, acting_role: actingRole, comments: comment.trim() });
+      await performAction(rqId, {
+        action: selected,
+        acting_role: actingRole,
+        comments: comment.trim(),
+        ...(selected === 'DISPATCHED' ? expectedDestinationMode(rq) : {}),
+      });
       showToast({ type: 'success', message: `${ACTION_CFG[selected]?.label ?? 'Acción'} registrado para ${card.rq_number}.` });
       onSuccess();
     } catch (err) {
-      const message = extractErrorMessage(err, 'No se pudo ejecutar la acción. Intente nuevamente.');
+      const changed = destinationChange(err);
+      if (changed && mounted.current) setRq((prev) => ({ ...prev, delivery_destination: changed.destination }));
+      const message = changed?.message ?? extractErrorMessage(err, 'No se pudo ejecutar la acción. Intente nuevamente.');
       if (mounted.current) setError(message);
       showToast({ type: 'error', message, duration: 8000 });
     } finally {
@@ -252,7 +261,9 @@ function ActionPanel({ rq: card, actingRole, consult, onClose, onSuccess }) {
                   className="w-full px-3 py-2.5 text-sm border border-gray-200 rounded-xl bg-white text-gray-700 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-amber-400/30 focus:border-amber-300 transition-all resize-none"
                 />
               </div>
-              {error && <Banner tone="red">{error}</Banner>}
+              {selected === 'DISPATCHED' && <DispatchTransferNotice name={deliveryDestinationName(rq)} />}
+              {selected === 'WAREHOUSE_RECORDS_UPDATED' && <PendingSiteReception transfers={rq?.site_transfers} />}
+              {error && <Banner tone="red" live="assertive">{error}</Banner>}
             </form>
           )}
         </div>

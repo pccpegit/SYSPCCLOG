@@ -49,6 +49,10 @@ class WorkflowActionSerializer(serializers.Serializer):
     acting_role = serializers.ChoiceField(choices=RoleChoices.choices)
     comments = serializers.CharField(required=False, allow_blank=True, default='')
     extra_data = serializers.DictField(required=False, default=dict)
+    # SYSPCC-048, DISPATCHED only: the delivery mode the user confirmed on screen.
+    expected_destination_mode = serializers.ChoiceField(
+        choices=['CONSUMPTION', 'TRANSFER'], required=False,
+    )
 
     # FIX-20: Only known keys are permitted in extra_data to prevent injection
     # of unexpected workflow parameters.

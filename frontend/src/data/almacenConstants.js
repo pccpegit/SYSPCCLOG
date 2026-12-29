@@ -60,3 +60,6 @@ export const FLOOR_OPTIONS = [
 
 // Destino que usa su libro para las transferencias entre pisos.
 export const INTERNAL_TRANSFER_DESTINATION = { 1: 'ALM - PRIMER PISO', 2: 'ALM - SEGUNDO PISO' };
+
+/** Largo máximo de la ubicación en texto libre de un almacén que no es el Central (SYSPCC-046). */
+export const SITE_LOCATION_MAX = 60;

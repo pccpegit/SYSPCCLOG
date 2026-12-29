@@ -16,6 +16,7 @@ from apps.warehouse.services import locations as locations_svc
 from apps.warehouse.services.epp import requires_integer_quantity
 from apps.warehouse.services.personal_matching import NO_DESTINATION_LABEL, destination_key
 from apps.warehouse.services.scope import find_legacy_warehouse
+from apps.warehouse.services import site_locations as site_locations_svc
 from apps.warehouse.serializers_warehouses import warehouse_ref
 from apps.core.enums import MovementSourceChoices, MovementDestinationChoices
 
@@ -78,6 +79,30 @@ class WarehouseRefField(serializers.CharField):
         kwargs.setdefault('allow_null', True)
         kwargs.setdefault('allow_blank', True)
         super().__init__(**kwargs)
+
+
+class SiteLocationField(serializers.CharField):
+    """Free-text location in a warehouse other than the Central: trimmed, one line."""
+
+    def __init__(self, **kwargs):
+        super().__init__(
+            max_length=site_locations_svc.SITE_LOCATION_MAX_LENGTH, allow_blank=True,
+            error_messages={'max_length': 'La ubicación admite como máximo {max_length} caracteres.'},
+            **kwargs,
+        )
+
+    def to_internal_value(self, data):
+        try:
+            return site_locations_svc.normalize_site_location(super().to_internal_value(data))
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc))
+
+
+class SetLocationSerializer(serializers.Serializer):
+    """POST body of ``inventory/{id}/set-location/``; ``location = ""`` clears it."""
+
+    warehouse = WarehouseRefField()
+    location = SiteLocationField()
 
 
 class WarehouseOutputMixin(serializers.Serializer):
@@ -191,7 +216,7 @@ class InventoryStockSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'warehouse_type', 'warehouse_type_display',
             'project_id', 'project_code', 'department_id',
-            'quantity', 'last_updated', 'warehouse',
+            'quantity', 'last_updated', 'warehouse', 'site_location',
         ]
 
     def get_warehouse(self, obj):
@@ -212,6 +237,8 @@ class InventoryListSerializer(serializers.ModelSerializer):
     total_stock = serializers.SerializerMethodField()
     # Quantity in the requested scope (decimal string); ``stocks`` only carries that scope.
     scope_stock = serializers.SerializerMethodField()
+    # Where the item is in the requested scope (SYSPCC-046): see ``services/site_locations.py``.
+    scope_location = serializers.SerializerMethodField()
     location_status = serializers.CharField(read_only=True)
     location_display = serializers.CharField(read_only=True)
     project_id = serializers.IntegerField(read_only=True)
@@ -223,7 +250,7 @@ class InventoryListSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'product_code', 'description', 'unit', 'category',
             'item_type', 'item_type_display', 'brand', 'model_name',
-            'location', 'min_stock', 'total_stock', 'scope_stock', 'stocks', 'created_at',
+            'location', 'min_stock', 'total_stock', 'scope_stock', 'scope_location', 'stocks', 'created_at',
             # SYSPCC-025
             'order_number', 'purchase_order_ref', 'packing_list', 'size',
             'floor', 'location_status', 'location_display', 'observation',
@@ -238,6 +265,17 @@ class InventoryListSerializer(serializers.ModelSerializer):
         if not self.context.get('show_locations', True):     # positions in the Central
             data.update(location='', floor=None, location_status=locations_svc.NONE, location_display='')
         return data
+
+    def get_scope_location(self, obj) -> str:
+        source = self.context.get('location_source', site_locations_svc.SOURCE_CENTRAL)
+        return site_locations_svc.shown_location(
+            source, obj,
+            site_text=(
+                site_locations_svc.first_site_location(obj.stocks.all())
+                if source == site_locations_svc.SOURCE_SITE else ''
+            ),
+            show_central=self.context.get('show_locations', True),
+        )
 
     def get_scope_stock(self, obj) -> str:
         return f"{sum((s.quantity for s in obj.stocks.all()), Decimal('0')):.3f}"
@@ -383,6 +421,8 @@ class MovementListSerializer(WarehouseOutputMixin, serializers.ModelSerializer):
 
 class EntryCreateSerializer(DocumentFieldsMixin, serializers.Serializer):
     tag = serializers.CharField(max_length=50, required=False, allow_blank=True, default='')
+    # Warehouses other than the Central only (SYSPCC-046).
+    location = SiteLocationField(required=False, default='')
     inventory = serializers.PrimaryKeyRelatedField(queryset=Inventory.objects.all())
     quantity = serializers.DecimalField(max_digits=12, decimal_places=3, min_value=Decimal('0.001'))
     warehouse = WarehouseRefField()
@@ -427,6 +467,8 @@ class ExitCreateSerializer(ExitDocumentFieldsMixin, serializers.Serializer):
 
 class BatchEntryItemSerializer(serializers.Serializer):
     """A single line inside a batch entry request."""
+    # Warehouses other than the Central only (SYSPCC-046).
+    location = SiteLocationField(required=False, default='')
     inventory = serializers.PrimaryKeyRelatedField(queryset=Inventory.objects.all())
     quantity = serializers.DecimalField(
         max_digits=12, decimal_places=3, min_value=Decimal('0.001')

@@ -163,7 +163,7 @@ class TestMovementSummaryExport:
         ws = wb['RESUMEN DE MOVIMIENTO']
         assert [c.value for c in ws[1]] == [
             'N°', 'ITEM', 'DESCRIPCION', 'UOM', 'INV. INICIAL', 'INGRESOS', 'EGRESOS',
-            'STOCK ACTUAL', 'LOCACIÓN', 'OBSERVACIÓN', 'PROYECTO']
+            'STOCK ACTUAL', 'LOCACIÓN', 'OBSERVACIÓN', 'PROYECTO', 'ALMACÉN', 'UBICACIÓN EN OBRA']
         row = [c.value for c in ws[2]]
         assert row[1:8] == ['EPP0001', 'GUANTE T: L', 'EA', 10, 9, 5, 14]
         assert row[8] == 'PISO 2'
@@ -184,10 +184,12 @@ class TestMovementSummaryExport:
         assert wb.sheetnames == ['RESUMEN DE MOVIMIENTO', 'INGRESOS', 'EGRESOS']
         assert [c.value for c in wb['INGRESOS'][1]] == [
             'N°', 'FECHA', 'TAG', 'ITEM', 'DESCRIPCIÓN', 'CANTIDAD INGRESADA', 'UOM', 'LOCACIÓN',
-            'PO', 'GUÍA DE REMISIÓN', 'TRANSFERENCIA INTERNA', 'OBSERVACIÓN']
+            'PO', 'GUÍA DE REMISIÓN', 'TRANSFERENCIA INTERNA', 'OBSERVACIÓN', 'ALMACÉN',
+            'UBICACIÓN EN OBRA']
         assert [c.value for c in wb['EGRESOS'][1]] == [
             'N°', 'Nª VALE', 'FECHA', 'ITEM', 'DESCRIPCIÓN', 'CANTIDAD A EGRESAR', 'LOCACIÓN',
-            'TRANSFERENCIA INTERNA', 'USUARIO/ DESTINO', 'OBSERVACIÓN']
+            'TRANSFERENCIA INTERNA', 'USUARIO/ DESTINO', 'OBSERVACIÓN', 'ALMACÉN',
+            'UBICACIÓN EN OBRA']
         # la carga inicial viaja en INV. INICIAL, no se duplica en INGRESOS
         entries = list(wb['INGRESOS'].iter_rows(min_row=2, values_only=True))
         assert sorted(e[5] for e in entries) == [4, 5]

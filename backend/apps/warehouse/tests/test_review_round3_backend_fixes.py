@@ -268,7 +268,8 @@ class TestExcelWording:
         sheet = openpyxl.load_workbook(io.BytesIO(resp.content)).active
         assert [c.value for c in sheet[1]] == [
             'Código', 'Descripción', 'Unidad', 'Categoría', 'Tipo',
-            'Marca', 'Modelo', 'Ubicación', 'Stock total', 'Stock mínimo',
+            'Marca', 'Modelo', 'Ubicación', 'Stock total', 'Stock mínimo', 'Almacén',
+            'Ubicación en obra',
         ]
 
     def test_a_floor_only_item_exports_its_floor_not_a_blank(self, make_item, central_warehouse):

@@ -52,7 +52,10 @@ describe('Resumen en un almacén de obra', () => {
     view();
     await screen.findByRole('table');
     expect(api.getMovementSummary.mock.lastCall[1]).toBe(OBRA_A.id);
-    expect(screen.queryByRole('columnheader', { name: /ubicación/i })).not.toBeInTheDocument();
+    // SYSPCC-046: la columna es la de la obra (`scope_location`), nunca `location` del Central.
+    expect(screen.getByRole('columnheader', { name: 'Ubicación' })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: 'Sin ubicación' })).toBeInTheDocument();
+    expect(screen.queryByText('PISO 2')).not.toBeInTheDocument();
     await userEvent.setup().click(screen.getByRole('button', { name: /exportar a excel/i }));
     expect(api.exportMovementSummary.mock.lastCall[1]).toBe(OBRA_A.id);
   });

@@ -49,7 +49,7 @@ from django.db.models import (
 from django.db.models.functions import Coalesce
 
 from apps.warehouse.models import Inventory, InventoryMovement, InventoryStock
-from apps.warehouse.services import locations
+from apps.warehouse.services import locations, site_locations
 from apps.warehouse.services.scope import document_rows_q, stock_rows_q
 
 _DEC = DecimalField(max_digits=18, decimal_places=3)
@@ -238,6 +238,35 @@ def count_undated_movements(inventory_ids_qs, warehouse=None) -> int:
         _warehouse_q(warehouse), movement_date__isnull=True, inventory_id__in=inventory_ids_qs
     )
     return qs.count()
+
+
+def summary_rows(
+    items, *, warehouses, with_untracked: bool = False, with_location: bool = True,
+) -> list:
+    """
+    :func:`summary_row` of each item plus ``scope_location``: where it is in the read scope
+    ``warehouses`` (same rule as the inventory, ``services/site_locations.py``). One query for the
+    free-text locations whatever the number of items.
+    """
+    items = list(items)
+    source = site_locations.location_source(warehouses)
+    texts = {}
+    if source == site_locations.SOURCE_SITE:
+        texts = {
+            inventory_id: text
+            for (inventory_id, _warehouse), text in site_locations.site_locations_by_key(
+                warehouses, [item.pk for item in items],
+            ).items()
+        }
+    return [
+        {
+            **summary_row(item, with_untracked=with_untracked, with_location=with_location),
+            'scope_location': site_locations.shown_location(
+                source, item, site_text=texts.get(item.pk, ''), show_central=with_location,
+            ),
+        }
+        for item in items
+    ]
 
 
 def summary_row(item, *, with_untracked: bool = False, with_location: bool = True) -> dict:

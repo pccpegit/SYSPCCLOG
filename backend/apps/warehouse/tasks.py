@@ -49,7 +49,7 @@ def upload_group_pdf_task(self, group_id: int):
     try:
         group = (
             MovementGroup.objects
-            .select_related('registered_by', 'project')
+            .select_related('registered_by', 'project', 'warehouse_obj')
             .prefetch_related('movements', 'movements__inventory')
             .get(pk=group_id)
         )

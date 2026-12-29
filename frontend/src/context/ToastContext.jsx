@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import { CheckCircle, XCircle, Info, X } from 'lucide-react';
 import { ToastContext } from './contexts';
 
@@ -43,6 +43,14 @@ const COLOR_MAP = {
 };
 
 function ToastItem({ toast, onRemove }) {
+  // El temporizador vive con el aviso: se limpia al cerrarlo antes de tiempo y al desmontar.
+  const { id, duration } = toast;
+  useEffect(() => {
+    if (!(duration > 0)) return undefined;
+    const timer = setTimeout(() => onRemove(id), duration);
+    return () => clearTimeout(timer);
+  }, [id, duration, onRemove]);
+
   const colors    = COLOR_MAP[toast.type] ?? COLOR_MAP.info;
   const IconComp  = ICON_MAP[toast.type]  ?? Info;
 
@@ -102,23 +110,14 @@ let _nextId = 1;
 
 export function ToastProvider({ children }) {
   const [toasts, setToasts] = useState([]);
-  const timersRef = useRef({});
-
   const removeToast = useCallback((id) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
-    if (timersRef.current[id]) {
-      clearTimeout(timersRef.current[id]);
-      delete timersRef.current[id];
-    }
   }, []);
 
   const showToast = useCallback(({ type = 'info', message, duration = 4000 }) => {
     const id = _nextId++;
-    setToasts((prev) => [...prev, { id, type, message }]);
-    if (duration > 0) {
-      timersRef.current[id] = setTimeout(() => removeToast(id), duration);
-    }
-  }, [removeToast]);
+    setToasts((prev) => [...prev, { id, type, message, duration }]);
+  }, []);
 
   return (
     <ToastContext.Provider value={{ showToast }}>

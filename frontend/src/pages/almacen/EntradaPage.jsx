@@ -14,13 +14,25 @@ import ItemCombobox from '../../components/almacen/ItemCombobox';
 import { RegisteringIn, RequireOperableWarehouse } from '../../components/almacen/scope';
 import { REGISTERING_IN_ID } from '../../components/almacen/registeringIn';
 import { Banner, Card, ErrorBlock, Field, FocusHeading, LoadingBlock, PageHeader } from '../../components/almacen/ui';
-import { btnPrimary, btnSecondary, inputCls } from '../../components/almacen/uiStyles';
-import { ENTRY_SOURCES, FLOOR_OPTIONS } from '../../data/almacenConstants';
+import { TOUCH_TEXT, btnPrimary, btnSecondary, inputCls } from '../../components/almacen/uiStyles';
+import { ENTRY_SOURCES, FLOOR_OPTIONS, SITE_LOCATION_MAX } from '../../data/almacenConstants';
 import {
   compact, countErrors, formatQty, floorLabel, localISODate, nextLineId, scopeStock, validateMovementDate, validateQuantity,
 } from '../../utils/almacen';
+import { extractLineErrors } from '../../utils/apiErrors';
 
-const newLine = (inventory = '') => ({ id: nextLineId(), inventory, quantity: '', tag: '', notes: '' });
+// Campo del servidor → campo de la línea en esta pantalla.
+const LINE_FIELDS = { inventory: 'item', quantity: 'qty', location: 'location' };
+
+const newLine = (inventory = '') => ({ id: nextLineId(), inventory, quantity: '', tag: '', notes: '', location: '' });
+
+/** Ayuda de «Ubicación en este almacén»; al escribir, dice cuánto del máximo va. */
+const locationHint = (current, length) => [
+  current
+    ? `Ubicación actual: ${current}. Deje la casilla vacía para no cambiarla.`
+    : 'Opcional. Dónde lo guarda, por ejemplo: estante 3.',
+  length > 0 ? `${length} de ${SITE_LOCATION_MAX} caracteres.` : `Máximo ${SITE_LOCATION_MAX} caracteres.`,
+].join(' ');
 
 const makeHeader = () => ({
   movement_date: localISODate(),
@@ -156,6 +168,8 @@ function EntradaForm() {
           quantity: Number(l.quantity),
           tag: l.tag.trim(),
           notes: l.notes.trim(),
+          // SYSPCC-046: vacía no se envía, así no borra la ubicación que el ítem ya tiene.
+          location: isCentral ? '' : l.location.trim(),
         })),
         ...compact({
           source_type: effectiveSource,
@@ -183,7 +197,20 @@ function EntradaForm() {
       }
     } catch (err) {
       // Además del aviso pasajero, queda un mensaje fijo junto a los botones hasta el próximo intento.
-      const message = describe(err, 'No se pudo registrar el ingreso. Intente nuevamente.');
+      // El servidor puede señalar la línea y el campo: el motivo va junto a la casilla y en el aviso.
+      const rejected = extractLineErrors(err).filter(({ index }) => lines[index]);
+      const lineErrors = {};
+      rejected.forEach(({ index, field, message: reason }) => {
+        const { id } = lines[index];
+        if (LINE_FIELDS[field]) lineErrors[id] = { ...lineErrors[id], [LINE_FIELDS[field]]: reason };
+      });
+      if (Object.keys(lineErrors).length) {
+        setErrors({ lines: lineErrors });
+        focusFirstInvalid();
+      }
+      const message = rejected.length
+        ? rejected.map(({ index, message: reason }) => `Ítem ${index + 1}: ${reason}`).join(' ')
+        : describe(err, 'No se pudo registrar el ingreso. Intente nuevamente.');
       setSubmitError(message);
       showToast({ type: 'error', message, duration: 8000 });
     } finally {
@@ -200,7 +227,7 @@ function EntradaForm() {
     setResult(null);
   };
 
-  const dirty = lines.some((l) => l.inventory || l.quantity || l.tag.trim() || l.notes.trim())
+  const dirty = lines.some((l) => l.inventory || l.quantity || l.tag.trim() || l.notes.trim() || l.location.trim())
     || Boolean(header.supplier_name.trim() || header.po_number.trim() || header.guide_number.trim()
       || header.invoice_number.trim() || header.notes.trim() || header.internal);
   // «Limpiar formulario» no es un cancelar: borra lo cargado, así que con datos pide confirmación.
@@ -356,7 +383,7 @@ function EntradaForm() {
                     <div role="group" aria-label={`Ítem ${idx + 1}`} className="flex gap-3 items-start">
                       <div className="flex-1 min-w-0 space-y-3">
                         <Field label={`Ítem ${idx + 1}`} id={`entry-item-${line.id}`} required error={lineErr.item}>
-                          <ItemCombobox items={catalog.items} value={line.inventory} onChange={(v) => updateLine(line.id, 'inventory', v)} />
+                          <ItemCombobox items={catalog.items} value={line.inventory} siteLocation={!isCentral} onChange={(v) => updateLine(line.id, 'inventory', v)} />
                         </Field>
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                           <div onKeyDown={onQuantityKeyDown(line)}>
@@ -371,6 +398,18 @@ function EntradaForm() {
                             <input value={line.notes} onChange={(e) => updateLine(line.id, 'notes', e.target.value)} className={inputCls()} placeholder="Opcional" />
                           </Field>
                         </div>
+                        {!isCentral && (
+                          <Field
+                            label="Ubicación en este almacén"
+                            id={`entry-location-${line.id}`}
+                            hint={locationHint(item?.scope_location, line.location.length)}
+                            error={lineErr.location}
+                          >
+                            <input value={line.location} maxLength={SITE_LOCATION_MAX} onChange={(e) => updateLine(line.id, 'location', e.target.value)}
+                              // Enter («Ir» en la tableta) no debe registrar el ingreso a medio llenar.
+                              onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }} className={`${inputCls(!!lineErr.location)} ${TOUCH_TEXT}`} autoComplete="off" />
+                          </Field>
+                        )}
                         {item && (
                           <p className="text-xs text-gray-600 flex flex-wrap items-center gap-x-4 gap-y-1">
                             <span>Stock actual: <strong className="tabular-nums">{formatQty(stock)}</strong></span>

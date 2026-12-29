@@ -111,7 +111,8 @@ describe('Paso 1 — entrada', () => {
     expect(screen.getByLabelText('Requisito 1')).toHaveValue('Ingeniero civil colegiado');
     expect(screen.getAllByRole('checkbox')[0]).toBeChecked();
     // foco en el h2 y anuncio "N requisitos propuestos."
-    expect(screen.getByRole('heading', { name: 'Revisa los requisitos' })).toHaveFocus();
+    // el foco lo pone un efecto posterior al pintado: se espera
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Revisa los requisitos' })).toHaveFocus());
     expect(screen.getByText('2 requisitos propuestos.')).toBeInTheDocument();
   });
 

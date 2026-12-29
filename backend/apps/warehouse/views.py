@@ -41,6 +41,7 @@ from apps.warehouse.permissions import (
 from apps.warehouse.serializers import (
     AssignLocationsSerializer,
     EppDeliverySerializer,
+    SetLocationSerializer,
     LinkPersonalSerializer,
     document_kwargs,
     InventoryListSerializer,
@@ -54,6 +55,7 @@ from apps.warehouse.serializers import (
 )
 from apps.warehouse.query_guard import RejectNulQueryParamsMixin
 from apps.warehouse.serializers_rq import DeliverableRequestSerializer
+from apps.warehouse.serializers_warehouses import warehouse_ref
 from apps.warehouse.services import access
 from apps.warehouse.services import catalog as catalog_svc
 from apps.warehouse.services.dates import operational_date_label
@@ -62,11 +64,17 @@ from apps.warehouse.services import exports as exports_svc
 from apps.warehouse.services import kardex as kardex_svc
 from apps.warehouse.services import locations as locations_svc
 from apps.warehouse.services import movements as warehouse_svc
+from apps.warehouse.services import site_locations as site_locations_svc
+from apps.warehouse.services import warehouse_labels
 from apps.warehouse.services.guides import GuideNumberBusyError
 from apps.warehouse.services.personal_matching import NO_DESTINATION_LABEL, destination_key
 from apps.warehouse.services.onedrive import OneDriveService
 from apps.warehouse.services.pdf_generator import generate_movement_pdf, generate_group_pdf
-from apps.warehouse.throttling import WarehouseExitThrottle, WarehouseLookupThrottle
+from apps.warehouse.throttling import (
+    WarehouseExitThrottle,
+    WarehouseLocationThrottle,
+    WarehouseLookupThrottle,
+)
 from apps.core.enums import WarehouseKindChoices
 from apps.warehouse.services.scope import central_pool_q, stock_rows_q
 from apps.core.utils.excel import sanitize_excel_value, truncate_for_export
@@ -304,7 +312,20 @@ class InventoryViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets
         return params
 
     def get_serializer_context(self):
-        return {**super().get_serializer_context(), 'show_locations': self._show_locations()}
+        return {
+            **super().get_serializer_context(),
+            'show_locations': self._show_locations(),
+            'location_source': self._location_source(),
+        }
+
+    def _location_source(self) -> str:
+        return site_locations_svc.location_source(self._read_scope())
+
+    def get_throttles(self):
+        throttles = super().get_throttles()
+        if self.action == 'set_location':
+            throttles.append(WarehouseLocationThrottle())
+        return throttles
 
     def get_serializer_class(self):
         if self.action in ('create', 'update', 'partial_update'):
@@ -403,7 +424,14 @@ class InventoryViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets
     def _apply_inventory_filters(self, qs, params):
         """Apply common query filters to an inventory queryset."""
         params = self._catalog_params(params)
-        qs = catalog_svc.apply_catalog_filters(qs, params)
+        # With only project stores in scope, the search also finds their free-text location.
+        also_search = None
+        warehouses, search = self._read_scope(), params.get('search')
+        if search and warehouses and not self._central_in_scope():
+            also_search = Q(pk__in=InventoryStock.objects.filter(
+                stock_rows_q(warehouses), site_location__icontains=search,
+            ).values('inventory_id'))
+        qs = catalog_svc.apply_catalog_filters(qs, params, also_search=also_search)
         # Annotate total stock at the database level for filtering
         qs = catalog_svc.annotate_total_stock(qs, self._stock_q())
         return catalog_svc.apply_stock_filters(
@@ -462,6 +490,30 @@ class InventoryViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets
             'opening_stock': float(result['opening_stock']),
             'closing_stock': float(result['closing_stock']),
             'movements': movements,
+        })
+
+    # -- location in a warehouse other than the Central (SYSPCC-046) ----------
+
+    @extend_schema(tags=['warehouse'], summary='Ubicación libre del ítem en un almacén que no es el Central', request=SetLocationSerializer, responses={200: dict, 400: dict, 403: dict, 404: dict})
+    @action(detail=True, methods=['post'], url_path='set-location')
+    def set_location(self, request, pk=None):
+        """
+        Body: ``{"warehouse": <id>, "location": "Estante 3"}``; ``""`` clears it. The
+        Central answers ``USE_ASSIGN_LOCATIONS``.
+        """
+        serializer = SetLocationSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        d = serializer.validated_data
+        try:
+            warehouse = _write_warehouse(request, d.get('warehouse'))
+        except access.WarehouseInactive:
+            raise access.WarehouseInactive(site_locations_svc.INACTIVE_MESSAGE) from None
+        item = self.get_object()
+        location = site_locations_svc.set_site_location(
+            user=request.user, inventory=item, warehouse=warehouse, location=d['location'],
+        )
+        return Response({
+            'inventory': item.pk, 'warehouse': warehouse_ref(warehouse), 'location': location,
         })
 
     # -- recent movements for one item --------------------------------------
@@ -763,10 +815,10 @@ class InventoryViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets
 
         if request.query_params.get('no_page') == 'true':
             total = qs.count()
-            rows = [
-                kardex_svc.summary_row(i, with_untracked=with_untracked, with_location=show_location)
-                for i in qs[:kardex_svc.MAX_UNPAGINATED_ROWS]
-            ]
+            rows = kardex_svc.summary_rows(
+                qs[:kardex_svc.MAX_UNPAGINATED_ROWS], warehouses=f['warehouse'],
+                with_untracked=with_untracked, with_location=show_location,
+            )
             meta['truncated'] = total > kardex_svc.MAX_UNPAGINATED_ROWS
             return _no_store(Response({
                 'count': total, 'next': None, 'previous': None,
@@ -774,12 +826,10 @@ class InventoryViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets
             }))
 
         page = self.paginate_queryset(qs)
-        response = self.get_paginated_response(
-            [
-                kardex_svc.summary_row(i, with_untracked=with_untracked, with_location=show_location)
-                for i in page
-            ]
-        )
+        response = self.get_paginated_response(kardex_svc.summary_rows(
+            page, warehouses=f['warehouse'],
+            with_untracked=with_untracked, with_location=show_location,
+        ))
         response.data['meta'] = meta
         return _no_store(response)
 
@@ -804,7 +854,7 @@ class InventoryViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets
 
         wb = exports_svc.build_summary_workbook(
             qs, movements_qs=movements_qs, date_from=f['date_from'],
-            with_location=self._show_locations(),
+            with_location=self._show_locations(), warehouses=f['warehouse'],
         )
 
         filename = f'RESUMEN_MOVIMIENTO_{timezone.localdate().isoformat()}.xlsx'
@@ -840,8 +890,11 @@ class InventoryViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets
 
         headers = [
             'Código', 'Descripción', 'Unidad', 'Categoría', 'Tipo',
-            'Marca', 'Modelo', 'Ubicación', 'Stock total', 'Stock mínimo',
+            'Marca', 'Modelo', 'Ubicación', 'Stock total', 'Stock mínimo', 'Almacén',
+            'Ubicación en obra',
         ]
+        source = self._location_source()
+        warehouse_label = warehouse_labels.scope_label(self._read_scope())
         if was_truncated:
             ws.append([exports_svc.TRUNCATED_EXPORT_WARNING])
         ws.append(headers)
@@ -853,6 +906,14 @@ class InventoryViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets
 
         for item in qs:
             total = float(sum(s.quantity for s in item.stocks.all()))
+            in_store = source == site_locations_svc.SOURCE_SITE
+            location = site_locations_svc.shown_location(
+                source, item,
+                site_text=(
+                    site_locations_svc.first_site_location(item.stocks.all()) if in_store else ''
+                ),
+                show_central=self._show_locations(),
+            )
             ws.append([
                 sanitize_excel_value(v) for v in [
                     item.product_code,
@@ -862,10 +923,11 @@ class InventoryViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets
                     item.get_item_type_display(),
                     item.brand,
                     item.model_name,
-                    # 'PISO 2' for floor-only items; legacy free text is kept as it was typed.
-                    (item.location_display or item.location) if self._show_locations() else '',
+                    '' if in_store else location,      # the Central's column
                     total,
                     float(item.min_stock),
+                    warehouse_label,
+                    location if in_store else '',
                 ]
             ])
 
@@ -1027,6 +1089,7 @@ class MovementViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets.
                 notes=d.get('notes', ''),
                 registered_by=request.user,
                 tag=d.get('tag', ''),
+                location=d.get('location', ''),
                 **document_kwargs(d),
             )
             return Response(
@@ -1110,6 +1173,7 @@ class MovementViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets.
                 'line': idx,
                 'tag': item.get('tag', ''),
                 'notes': item.get('notes', ''),
+                'location': item.get('location', ''),
             }
             for idx, item in enumerate(d['items'], start=1)
         ]
@@ -1496,6 +1560,7 @@ class MovementViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets.
         ws = wb.active
         ws.title = 'Movimientos'
 
+        legacy_warehouses: dict = {}
         headers = [
             'N° de movimiento', 'Tipo', 'Fecha', 'Código', 'Descripción',
             'Cantidad', 'Unidad', 'Almacén', 'Proveedor/Destino', 'Registrado por',
@@ -1519,7 +1584,7 @@ class MovementViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets.
                     mv.inventory.description,
                     float(mv.quantity),
                     mv.inventory.unit,
-                    mv.get_warehouse_display(),
+                    warehouse_labels.warehouse_name(mv, legacy_warehouses),
                     provider_dest,
                     mv.registered_by.get_full_name() if mv.registered_by else '',
                 ]

@@ -797,6 +797,10 @@ Entra con un Almacén de Obra, un Almacén Central y un usuario de Logística: c
 
 Vuelve a la imagen anterior. No hay migraciones que revertir. Los almacenes creados y el resultado de `assign_legacy_site_warehouse` permanecen.
 
+### Multi-almacén, etapa 3 (SYSPCC-046)
+
+No añade pasos de despliegue: sin migraciones ni variables de entorno nuevas, y las carpetas de OneDrive de los almacenes distintos del Central (`Documentos/SYSPCC-Almacen/Almacenes/<código>/`) no hay que crearlas a mano. Si sale en la misma release que las etapas 1 o 2, se hacen sus pasos (arriba).
+
 ---
 
 ## Variantes y cambios de nivel

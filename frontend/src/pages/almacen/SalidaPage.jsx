@@ -19,7 +19,7 @@ import ItemCombobox from '../../components/almacen/ItemCombobox';
 import RqCombobox from '../../components/almacen/RqCombobox';
 import RqDeliveryLines from '../../components/almacen/RqDeliveryLines';
 import WorkerCombobox from '../../components/almacen/WorkerCombobox';
-import { LocationChip } from '../../components/almacen/chips';
+import { SiteLocationChip, LocationChip } from '../../components/almacen/chips';
 import { Banner, Card, ErrorBlock, Field, FocusHeading, LoadingBlock, PageHeader } from '../../components/almacen/ui';
 import { btnPrimary, btnSecondary, inputCls } from '../../components/almacen/uiStyles';
 import { EXIT_MODES } from '../../data/almacenConstants';
@@ -667,6 +667,7 @@ function SalidaForm() {
                             value={line.inventory}
                             requireStock
                             getStock={scopeStock}
+                            siteLocation={!isCentral}
                             onChange={(v) => updateLine(line.id, 'inventory', v)}
                           />
                         </Field>
@@ -682,7 +683,11 @@ function SalidaForm() {
                                 Disponible: <strong className={`tabular-nums ${available > 0 ? 'text-gray-900' : 'text-red-600 dark:text-red-400'}`}>{formatQty(available)}</strong>
                                 {item.unit ? ` ${item.unit}` : ''}
                               </p>
-                              {isCentral && <p className="text-xs text-gray-600 flex items-center gap-1.5">Ubicación: <LocationChip item={item} /></p>}
+                              <p className="text-xs text-gray-600 flex items-center gap-1.5">
+                                {isCentral
+                                  ? <>Ubicación: <LocationChip item={item} /></>
+                                  : <SiteLocationChip location={item.scope_location} />}
+                              </p>
                             </div>
                           )}
                         </div>

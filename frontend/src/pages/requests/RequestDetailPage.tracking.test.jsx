@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { screen, within } from '@testing-library/react';
+import { screen, within, waitFor } from '@testing-library/react';
 import { Routes, Route } from 'react-router-dom';
 import { renderWithProviders } from '../../test/renderWithProviders';
 import RequestDetailPage from './RequestDetailPage';
@@ -55,7 +55,8 @@ describe('RequestDetailPage — Seguimiento por ítem (SYSPCC-030)', () => {
     renderPage('/rq/requests/RQ-2026-0042');
     // la ruta es :id, así que el parámetro llega como texto
     await screen.findByRole('heading', { name: 'Seguimiento por ítem' });
-    expect(masterApi.getRequestMaster).toHaveBeenCalledWith(expect.objectContaining({ request: 42 }));
+    // El título sale antes de que la sección pida sus datos: hay que esperar la llamada.
+    await waitFor(() => expect(masterApi.getRequestMaster).toHaveBeenCalledWith(expect.objectContaining({ request: 42 })));
   });
 
   it('un fallo del seguimiento no rompe el resto del detalle', async () => {

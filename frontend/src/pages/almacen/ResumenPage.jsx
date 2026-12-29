@@ -40,9 +40,11 @@ const NUM = 'px-4 py-3 text-right tabular-nums';
 export default function ResumenPage() {
   const navigate = useNavigate();
   const download = useFileDownload();
-  const { activeId, isCentral, isAll } = useActiveWarehouse();
+  const { active, activeId, isCentral, isAll } = useActiveWarehouse();
   const { check, describeDownload } = useWarehouseErrors();
   const showLocation = isCentral || isAll;
+  // SYSPCC-046: en un almacén de obra la columna es su ubicación libre (`scope_location`).
+  const locationColumn = showLocation || Boolean(active);
   const [state, setState] = useState({ status: 'loading', rows: [], total: 0, meta: null });
   const [projects, setProjects] = useState([]);
   const [categories, setCategories] = useState([]);
@@ -253,7 +255,7 @@ export default function ResumenPage() {
                   <th scope="col" className={`${thCls} text-right`}>Ingresos</th>
                   <th scope="col" className={`${thCls} text-right`}>Egresos</th>
                   <th scope="col" className={`${thCls} text-right`}>Stock actual</th>
-                  {showLocation && <th scope="col" className={thCls}>Ubicación</th>}
+                  {locationColumn && <th scope="col" className={thCls}>Ubicación</th>}
                   <th scope="col" className={thCls}>Observación</th>
                   <th scope="col" className={thCls}>Proyecto</th>
                 </tr>
@@ -281,6 +283,7 @@ export default function ResumenPage() {
                     <td className={`${NUM} text-rose-600 dark:text-rose-400`}>{formatQty(row.exits)}</td>
                     <td className={`${NUM} font-bold ${row.closing_stock <= 0 ? 'text-red-600 dark:text-red-400' : 'text-gray-900'}`}>{formatQty(row.closing_stock)}</td>
                     {showLocation && <td className="px-4 py-3 text-xs font-mono text-gray-700 whitespace-nowrap">{row.location || '—'}</td>}
+                    {!showLocation && locationColumn && <td className="px-4 py-3 text-xs text-gray-700 min-w-[8rem] break-words">{row.scope_location || 'Sin ubicación'}</td>}
                     <td className="px-4 py-3 text-xs text-gray-600 max-w-[14rem] break-words">{row.observation || '—'}</td>
                     <td className="px-4 py-3 text-xs text-gray-600 whitespace-nowrap">{row.project_name || row.project_code || '—'}</td>
                   </tr>
@@ -296,7 +299,7 @@ export default function ResumenPage() {
                     <td className={`${NUM} text-emerald-700 dark:text-emerald-400`}>{formatQty(totals.entries)}</td>
                     <td className={`${NUM} text-rose-600 dark:text-rose-400`}>{formatQty(totals.exits)}</td>
                     <td className={NUM}>{formatQty(totals.closing)}</td>
-                    <td colSpan={showLocation ? 3 : 2} />
+                    <td colSpan={locationColumn ? 3 : 2} />
                   </tr>
                 </tfoot>
               )}

@@ -108,6 +108,7 @@ export const PROBLEM_CODE_LABELS = {
   STOCK_NEGATIVO: 'El stock quedaría negativo',
   STOCK_EXCEDIDO: 'El stock superaría el máximo permitido',
   CODIGO_DUPLICADO_DISTINTO: 'Código repetido con datos distintos',
+  ALMACEN_NO_CENTRAL: 'Fila de un almacén que no es el Central',
   CANTIDAD_VACIA: 'Cantidad vacía',
   CANTIDAD_INVALIDA: 'Cantidad no válida',
   FECHA_INVALIDA: 'Fecha no válida',

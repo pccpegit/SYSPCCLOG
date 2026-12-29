@@ -102,6 +102,7 @@ export default function VoucherPrint() {
   }
 
   const items = voucher?.items ?? [];
+  const storeName = warehouseName(voucher);
 
   return (
     <>
@@ -121,12 +122,15 @@ export default function VoucherPrint() {
         {/* Voucher */}
         <div id="voucher-print" className="bg-white rounded-2xl border border-gray-200 p-7 sm:p-10 space-y-7">
           {/* Header */}
-          <div className="flex items-start justify-between pb-5 border-b-2 border-gray-900 dark:border-gray-300">
+          <div className="flex items-start justify-between gap-4 pb-5 border-b-2 border-gray-900 dark:border-gray-300">
             <div>
               <h1 className="text-2xl font-black text-gray-900 tracking-tight font-display">PCC S.A.C.</h1>
               <p className="text-xs text-gray-500 mt-0.5">Proyectos, Construcción &amp; Comisionamiento</p>
+              <p className="text-sm font-bold text-gray-900 mt-2">
+                <span className="font-semibold text-gray-600">Almacén de origen: </span>{storeName || 'No registrado'}
+              </p>
             </div>
-            <div className="text-right">
+            <div className="text-right shrink-0">
               <p className="text-sm font-bold text-gray-600 uppercase tracking-[0.15em]">Vale de Egreso</p>
               <p className="text-2xl font-black text-emerald-700 dark:text-emerald-300 mt-1 tabular-nums">#{voucher?.movement_number ?? voucher?.id}</p>
             </div>
@@ -141,7 +145,6 @@ export default function VoucherPrint() {
             {voucher?.internal_guide_number && <InfoLine label="N° de guía" value={voucher.internal_guide_number} />}
             <InfoLine label="N° de vale" value={voucher?.voucher_number || (voucher?.internal_guide_number ? '—' : 'Sin vale')} />
             <InfoLine label="Tipo de destino" value={DESTINATION_LABELS[voucher?.destination_type] ?? voucher?.destination_type} />
-            <InfoLine label="Almacén" value={warehouseName(voucher) || '\u2014'} />
             <InfoLine label="Destino" value={voucher?.destination_detail} />
             <InfoLine label="Solicitado por" value={voucher?.requested_by} />
             <InfoLine label="Registrado por" value={voucher?.registered_by_name ?? voucher?.registered_by} />

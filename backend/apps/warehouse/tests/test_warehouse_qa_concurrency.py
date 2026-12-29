@@ -13,12 +13,13 @@ import pytest
 from django.db import connection, connections, transaction
 
 from apps.core.enums import RoleChoices
+from apps.core.models import Project, User, UserRole
 from apps.rq.services.workflow_engine import WorkflowEngine
 from apps.rq.tests.catalog_fixtures import (  # noqa: F401  (fixtures)
     central_warehouse, make_inventory, make_item, make_request, make_stock,
 )
 from apps.warehouse.models import InventoryStock, Warehouse, WarehouseDispatchItem
-from apps.warehouse.services import movements
+from apps.warehouse.services import movements, site_locations
 from apps.warehouse.services.scope import get_central_warehouse, resolve_legacy_warehouse
 
 pytestmark = [
@@ -163,3 +164,34 @@ def test_parallel_first_use_of_a_project_warehouse_creates_one(project):
 
     assert not [r for r in results if isinstance(r, Exception)], results
     assert Warehouse.objects.filter(project=project).count() == 1 and len(set(results)) == 1
+
+
+@pytest.mark.parametrize('layout', ['no-row', 'existing-row'])
+def test_set_location_and_an_entry_of_the_same_item_at_once(layout):
+    """SYSPCC-046: one row, the whole entry and the location, whichever goes first."""
+    project = Project.objects.create(code='PRY-LOC', name='Proyecto ubicación')
+    store = resolve_legacy_warehouse('SITE', project)
+    keeper = User.objects.create_user(username='keeper_loc', email='k@test.com', password='x')
+    UserRole.objects.create(user=keeper, role=RoleChoices.SITE_WAREHOUSE, project=project)
+    item = make_inventory('EPP-0001', 'Casco', 'UND')
+    if layout == 'existing-row':
+        InventoryStock.objects.create(
+            inventory=item, warehouse=store, warehouse_type='SITE', project=project, quantity=2,
+        )
+
+    def place():
+        return site_locations.set_site_location(
+            user=keeper, inventory=item, warehouse=store, location='Rack 1',
+        )
+
+    def receive():
+        return movements.register_entry_batch(
+            [{'inventory_id': item.pk, 'quantity': 5}], store, None, 'PURCHASE', '', '', '', keeper,
+        ).pk
+
+    results = _together([place, receive])
+
+    assert not [r for r in results if isinstance(r, Exception)], results
+    [row] = InventoryStock.objects.filter(inventory=item)
+    assert row.site_location == 'Rack 1'
+    assert row.quantity == Decimal('7' if layout == 'existing-row' else '5')

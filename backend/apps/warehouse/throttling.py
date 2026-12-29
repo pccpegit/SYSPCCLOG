@@ -46,3 +46,16 @@ class WarehouseExitThrottle(ThrottleCacheMixin, UserRateThrottle):
 
     def get_rate(self):
         return self.THROTTLE_RATES.get(self.scope) or self.DEFAULT_RATE
+
+
+class WarehouseLocationThrottle(ThrottleCacheMixin, UserRateThrottle):
+    """
+    ``set-location`` (SYSPCC-046, scope ``warehouse_location``). Generous: a keeper places dozens of
+    items in a row, one request each.
+    """
+
+    scope = 'warehouse_location'
+    DEFAULT_RATE = '120/min'
+
+    def get_rate(self):
+        return self.THROTTLE_RATES.get(self.scope) or self.DEFAULT_RATE

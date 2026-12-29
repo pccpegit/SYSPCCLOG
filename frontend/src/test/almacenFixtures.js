@@ -29,6 +29,7 @@ export function makeItem(overrides = {}) {
     location: '',
     min_stock: 0,
     total_stock: 10,
+    scope_stock: String(overrides.total_stock ?? 10),
     stocks: [{ id: id * 10, warehouse_type: 'CENTRAL', project_id: null, department_id: null, quantity: overrides.total_stock ?? 10 }],
     order_number: '',
     purchase_order_ref: '',

@@ -9,7 +9,7 @@ import pytest
 
 from apps.warehouse.models import InventoryStock
 from apps.warehouse.services import movements as svc
-from .conftest import client_for
+from .conftest import client_for, grant_logistics
 
 URL = '/api/v1/warehouse/inventory/movement-summary/'
 EXPORT = URL + 'export/'
@@ -105,7 +105,9 @@ class TestMovementSummary:
         assert (row['initial_stock'], row['entries'], row['exits'], row['closing_stock']) == (10, 3, 4, 9)
         assert row['current_stock'] == 9
 
-    def test_warehouse_filter_scopes_movements_and_stock(self, make_item, central_warehouse):
+    def test_warehouse_filter_scopes_movements_and_stock(self, make_item, central_warehouse, make_stores):
+        make_stores()
+        grant_logistics(central_warehouse)
         item = make_item('EPP5', 'x')
         _entry(item, 6, central_warehouse, date(2026, 10, 1), warehouse='CENTRAL')
         _entry(item, 2, central_warehouse, date(2026, 10, 1), warehouse='SITE')
@@ -113,7 +115,7 @@ class TestMovementSummary:
         assert _rows(client.get(URL))['EPP5']['closing_stock'] == 8
         site = _rows(client.get(URL, {'warehouse': 'SITE'}))['EPP5']
         assert (site['entries'], site['current_stock']) == (2, 2)
-        assert client.get(URL, {'warehouse': 'XX'}).status_code == 400
+        assert client.get(URL, {'warehouse': 'XX'}).status_code == 404
 
     def test_catalog_filters_and_flags(self, ledger, central_warehouse, project):
         client = client_for(central_warehouse)

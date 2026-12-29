@@ -596,6 +596,8 @@ doctl apps update "$APP_ID" --spec .do/live.rendered.yaml
 
 Aplica a la primera release que lleve SYSPCC-043 a `main`. **No basta con mergear:** hay pasos antes y después.
 
+Si sale en la misma release que la etapa 2 (SYSPCC-045, más abajo), se hacen los pasos de las dos, y las pantallas y permisos sí cambian.
+
 **Qué hace.** Crea la tabla de almacenes (`warehouses`) y apunta a su almacén cada fila de stock, vale, movimiento, despacho e importación que ya existe (migraciones `warehouse.0015` y `0016`). Las pantallas no cambian. Con los datos existentes hace además tres cosas que **no se deshacen** revirtiendo código ni migraciones:
 
 - Las filas de stock del Almacén Central atadas a un proyecto o departamento pasan al stock común del Central (desde entonces los requerimientos pueden usarlas).
@@ -720,6 +722,80 @@ Después haz las verificaciones del Paso 10, revisa el stock de algunos ítems d
 #### 6. Rollback
 
 Vuelve a la imagen anterior (panel: *Activity → despliegue anterior → Rollback*) y **no reviertas las migraciones**: las columnas antiguas se siguen escribiendo y la versión anterior las lee. Al volver a desplegar la versión nueva, `sync_warehouse_fk` recoge lo escrito entretanto (repite el paso 5). Las fusiones y normalizaciones de stock no vuelven atrás; para recuperar el estado previo hay que restaurar el respaldo del paso 2, perdiendo todo lo registrado después.
+
+### Multi-almacén, etapa 2 (SYSPCC-045)
+
+Aplica a la primera release que lleve SYSPCC-045 a `main`. No trae migraciones, pero **cambia quién ve cada almacén**: sin preparar usuarios y almacenes, los almaceneros de obra quedan sin stock a la vista y sin poder registrar. Si la release incluye también la etapa 1, haz antes todos sus pasos (arriba).
+
+**Qué cambia para quien opera.** El Almacén de Obra ve solo el almacén de su proyecto; el Almacén Central, solo el Central; Logística, todos. Quien no tiene almacén ve «Sin almacén asignado» y, si es Almacén de Obra, solo puede confirmar recepciones en «RQ Pendientes».
+
+#### 1. Antes o inmediatamente después de desplegar
+
+1. **Proyecto de cada almacenero de obra** (se puede hacer antes): en `/sistema`, usuario con rol *Almacén de Obra*, elegir el proyecto en la fila de ese rol.
+2. **Almacén de cada proyecto** (solo después de desplegar: la pantalla llega con esta versión): el Jefe Logístico lo crea en `/almacen/almacenes`. La migración de la etapa 1 solo los crea para proyectos que ya tenían stock o movimientos de obra. Comprueba antes que exista al menos un usuario activo con rol Jefe Logístico.
+
+#### 2. Comprobación (consultas de solo lectura)
+
+Con la sesión `psql` de solo lectura del paso 1 de la etapa 1 (incluye abrir y retirar el acceso al cluster). La primera sirve antes y después; las otras necesitan la tabla `warehouses`.
+
+```sql
+-- A. Almaceneros de obra activos sin ningún proyecto asignado
+SELECT u.username FROM users u
+WHERE u.is_active
+  AND EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id = u.id AND r.role = 'SITE_WAREHOUSE')
+  AND NOT EXISTS (SELECT 1 FROM user_roles r
+                  WHERE r.user_id = u.id AND r.role = 'SITE_WAREHOUSE' AND r.project_id IS NOT NULL)
+ORDER BY u.username;
+
+-- B. Proyectos activos sin almacén (no todos tienen que tenerlo: crea los que operan almacén)
+SELECT p.code, p.name FROM projects p
+WHERE p.is_active
+  AND NOT EXISTS (SELECT 1 FROM warehouses w WHERE w.kind = 'PROJECT' AND w.project_id = p.id)
+ORDER BY p.code;
+
+-- C. Almaceneros de obra cuyo proyecto no tiene un almacén activo
+SELECT u.username, p.code
+FROM user_roles r JOIN users u ON u.id = r.user_id JOIN projects p ON p.id = r.project_id
+WHERE r.role = 'SITE_WAREHOUSE' AND u.is_active
+  AND NOT EXISTS (SELECT 1 FROM warehouses w
+                  WHERE w.kind = 'PROJECT' AND w.project_id = p.id AND w.is_active)
+ORDER BY u.username, p.code;
+
+-- D. ¿Queda stock en el almacén de obra histórico?
+SELECT COUNT(*) AS filas, COALESCE(SUM(s.quantity), 0) AS cantidad
+FROM inventory_stock s JOIN warehouses w ON w.id = s.warehouse_id
+WHERE w.code = 'SITE';
+```
+
+A y C deben salir vacías antes de dar por terminado el despliegue.
+
+#### 3. Stock del almacén de obra histórico
+
+El stock de obra anterior que no tenía proyecto queda en el almacén histórico (`SITE`), que solo ve Logística y desde el que nadie puede entregar material a trabajadores. Para pasarlo al almacén de un proyecto:
+
+- Hazlo **sin actividad** en esos almacenes, después de `sync_warehouse_fk` y con el almacén destino ya creado y activo.
+- Todo el histórico va a **un solo proyecto**. Confirma con Logística cuál; no hay un comando para deshacerlo, así que toma antes un respaldo (paso 2 de la etapa 1).
+
+```bash
+doctl apps console "$APP_ID" backend
+# dentro del contenedor:
+python manage.py assign_legacy_site_warehouse --project <código> --dry-run   # no modifica nada
+python manage.py assign_legacy_site_warehouse --project <código>
+```
+
+Compara la cantidad de la simulación con la consulta D, y guarda la salida: si había ítems repetidos en origen y destino, se suman. Una segunda ejecución responde «No hay nada que asignar».
+
+#### 4. Avisar que recarguen la página
+
+Las pestañas abiertas antes del despliegue siguen con la versión anterior: **Movimientos y el Vale muestran error** hasta recargar (F5). Avisa a los usuarios del almacén.
+
+#### 5. Después
+
+Entra con un Almacén de Obra, un Almacén Central y un usuario de Logística: cada uno debe ver en la cabecera solo los almacenes que le corresponden.
+
+#### 6. Rollback
+
+Vuelve a la imagen anterior. No hay migraciones que revertir. Los almacenes creados y el resultado de `assign_legacy_site_warehouse` permanecen.
 
 ---
 

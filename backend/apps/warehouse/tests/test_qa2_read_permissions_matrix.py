@@ -32,6 +32,10 @@ LOOKUP_ROLES = {RoleChoices.CENTRAL_WAREHOUSE, RoleChoices.SITE_WAREHOUSE, RoleC
 IMPORTER_ROLES = {RoleChoices.CENTRAL_WAREHOUSE, RoleChoices.LOGISTICS_CHIEF}
 
 
+# SYSPCC-045: objects of the Central (the world below) do not exist for a site keeper.
+CENTRAL_ROLES = WAREHOUSE_ROLES - {RoleChoices.SITE_WAREHOUSE}
+
+
 def make_user(username, role):
     """A user with one role and no usable password (hashing a password costs ~0.2 s and is irrelevant here)."""
     user = User.objects.create(username=username, email=f'{username}@test.com')
@@ -66,18 +70,18 @@ def endpoints(world):
         ('categories', 'inventory/categories/', WAREHOUSE_ROLES),
         ('alerts', 'inventory/alerts/', WAREHOUSE_ROLES),
         ('check-stock', 'inventory/check-stock/?descriptions=guante', WAREHOUSE_ROLES),
-        ('voucher', f"movements/{world['movement']}/voucher/", WAREHOUSE_ROLES),
-        ('movement-pdf', f"movements/{world['movement']}/pdf/", WAREHOUSE_ROLES),
-        ('group-voucher', f"movements/groups/{world['group']}/voucher/", WAREHOUSE_ROLES),
-        ('group-pdf', f"movements/groups/{world['group']}/pdf/", WAREHOUSE_ROLES),
+        ('voucher', f"movements/{world['movement']}/voucher/", CENTRAL_ROLES),
+        ('movement-pdf', f"movements/{world['movement']}/pdf/", CENTRAL_ROLES),
+        ('group-voucher', f"movements/groups/{world['group']}/voucher/", CENTRAL_ROLES),
+        ('group-pdf', f"movements/groups/{world['group']}/pdf/", CENTRAL_ROLES),
         ('pending-list', 'pending-requests/list/', WAREHOUSE_ROLES),
         ('pending-count', 'pending-requests/count/', WAREHOUSE_ROLES),
         ('personal-lookup', 'personal-lookup/?search=rosa', LOOKUP_ROLES),
         ('imports-history', 'imports/', WAREHOUSE_ROLES),
         ('imports-template', 'imports/template/', WAREHOUSE_ROLES),
-        ('imports-detail', f"imports/{world['import']}/", WAREHOUSE_ROLES),
-        ('imports-problems', f"imports/{world['import']}/problems/", WAREHOUSE_ROLES),
-        ('imports-problems-export', f"imports/{world['import']}/problems/export/", WAREHOUSE_ROLES),
+        ('imports-detail', f"imports/{world['import']}/", CENTRAL_ROLES),
+        ('imports-problems', f"imports/{world['import']}/problems/", CENTRAL_ROLES),
+        ('imports-problems-export', f"imports/{world['import']}/problems/export/", CENTRAL_ROLES),
     ]
 
 
@@ -102,7 +106,8 @@ class TestReadMatrix:
         url, allowed = _url_and_allowed(world, label)
         user = make_user(f'm_{role.lower()}', role)
         response = client_for(user).get(url)
-        expected = 200 if role in allowed else 403
+        hidden = allowed == CENTRAL_ROLES and role in WAREHOUSE_ROLES      # out of scope, not forbidden
+        expected = 200 if role in allowed else 404 if hidden else 403
         assert response.status_code == expected, (label, role, response.status_code, response.content[:120])
 
     def test_a_superuser_without_a_warehouse_role_has_no_shortcut(self, world, label, superuser):
@@ -125,7 +130,7 @@ class TestReadMatrix:
 class TestWhoSeesWorkerNames:
     """The import detail names the destinations of the exit rows: only the roles that link them see the names."""
 
-    @pytest.mark.parametrize('role', sorted(WAREHOUSE_ROLES))
+    @pytest.mark.parametrize('role', sorted(CENTRAL_ROLES))
     def test_the_detail_lists_unmatched_destinations_only_to_the_importing_roles(self, world, role):
         user = make_user(f'n_{role.lower()}', role)
         body = client_for(user).get(f"{API}imports/{world['import']}/").json()

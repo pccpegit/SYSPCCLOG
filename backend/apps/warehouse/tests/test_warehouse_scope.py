@@ -33,7 +33,7 @@ from apps.warehouse.services.scope import (
     get_central_warehouse, get_or_create_stock, legacy_stock_key, resolve_legacy_warehouse,
 )
 
-from .conftest import client_for
+from .conftest import client_for, grant_logistics
 from .import_workbooks import standard_workbook
 from .test_import_confirm import confirm, preview
 
@@ -116,7 +116,11 @@ class TestEveryWritePathFillsTheWarehouse:
     @pytest.mark.parametrize('warehouse, with_project', [
         ('CENTRAL', False), ('CENTRAL', True), ('SITE', True), ('SITE', False), ('OFFICE', True),
     ])
-    def test_entry_exit_and_adjustment(self, make_item, central_warehouse, project, warehouse, with_project):
+    def test_entry_exit_and_adjustment(
+        self, make_item, central_warehouse, project, warehouse, with_project, make_stores,
+    ):
+        make_stores(project)
+        grant_logistics(central_warehouse)
         item = make_item()
         project_id = project.pk if with_project else None
 
@@ -130,9 +134,10 @@ class TestEveryWritePathFillsTheWarehouse:
         assert set(InventoryMovement.objects.values_list('project_id', flat=True)) == {project_id}
         assert_everything_linked()
 
-    def test_api_contract_is_unchanged(self, make_item, central_warehouse):
+    def test_api_contract_is_unchanged(self, make_item, logistics_chief, make_stores):
+        make_stores()
         item = make_item()
-        client = client_for(central_warehouse)
+        client = client_for(logistics_chief)      # the historical SITE store is Logistics' only
         body = {'warehouse': 'SITE', 'source_type': 'PURCHASE', 'items': [{'inventory': item.pk, 'quantity': 4}]}
 
         response = client.post(MOVEMENTS + 'batch-entry/', body, format='json')
@@ -210,12 +215,12 @@ class TestEveryWritePathFillsTheWarehouse:
 
         assert_everything_linked()
 
-    def test_demo_clear_removes_demo_warehouses_with_history(self, settings, central_warehouse):
+    def test_demo_clear_removes_demo_warehouses_with_history(self, settings, logistics_chief):
         settings.DEBUG = True
         call_command('seed_demo')
         demo_project = Warehouse.objects.filter(kind='PROJECT').first().project
         own = Inventory.objects.create(product_code='PROPIO-1', description='No demo', unit='EA')
-        movements.register_entry(own, 2, 'SITE', demo_project.pk, 'PURCHASE', '', '', '', central_warehouse)
+        movements.register_entry(own, 2, 'SITE', demo_project.pk, 'PURCHASE', '', '', '', logistics_chief)
 
         demo_ids = list(Warehouse.objects.filter(kind='PROJECT').values_list('pk', flat=True))
 
@@ -306,14 +311,15 @@ class TestCentralPoolSelector:
         return item
 
     @pytest.mark.parametrize('linked', [True, False], ids=['with-warehouse', 'legacy-row'])
-    def test_every_reader(self, mixed_stock, central_warehouse, project, linked):
+    def test_every_reader(self, mixed_stock, logistics_chief, project, linked, make_stores):
+        make_stores(project)
         if not linked:
             InventoryStock.objects.filter(warehouse__isnull=False).update(warehouse=None)
 
         assert central_pool_available([mixed_stock.pk]) == {mixed_stock.pk: Decimal('4')}
         assert search_catalog('ARNES').get().available == 4
         assert {row['pool_quantity'] for row in central_scoped_stock()['rows']} == {Decimal('4')}
-        body = client_for(central_warehouse).get(
+        body = client_for(logistics_chief).get(       # only Logistics sees both figures
             '/api/v1/warehouse/inventory/check-stock/',
             {'descriptions': 'ARNES', 'project_id': project.pk},
         ).json()

@@ -197,7 +197,7 @@ describe('InventarioPage — exportar', () => {
     await user.selectOptions(screen.getByLabelText('Piso'), '2do piso');
     await user.click(screen.getByRole('button', { name: /exportar/i }));
 
-    await waitFor(() => expect(api.exportInventory).toHaveBeenCalledWith({ floor: '2' }));
+    await waitFor(() => expect(api.exportInventory).toHaveBeenCalledWith({ floor: '2' }, 1));
     await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalled());
   });
 

@@ -51,15 +51,19 @@ def classify_code(product_code: str) -> tuple[str, str, bool]:
     return CATEGORY_OTHER, ItemTypeChoices.MATERIAL, False
 
 
-def annotate_total_stock(qs):
-    """Annotate ``total_stock`` (sum over every stock row) without row duplication."""
-    return qs.annotate(
-        total_stock=Coalesce(
-            Sum('stocks__quantity'),
-            Value(0),
-            output_field=DecimalField(),
-        )
+def stock_sum(stock_q: Q | None = None):
+    """Sum of the stock of an item, restricted to ``stock_q`` (path ``stocks__``)."""
+    return Coalesce(
+        Sum('stocks__quantity', filter=stock_q), Value(0), output_field=DecimalField(),
     )
+
+
+def annotate_total_stock(qs, stock_q: Q | None = None):
+    """
+    Annotate ``total_stock`` (sum over every stock row, or those of ``stock_q``) without row
+    duplication.
+    """
+    return qs.annotate(total_stock=stock_sum(stock_q))
 
 
 def exact_location_q() -> Q:
@@ -120,12 +124,21 @@ def apply_catalog_filters(qs, params):
     return qs
 
 
-def apply_stock_filters(qs, params):
-    """Filters that need the ``total_stock`` annotation (low_stock, has_stock)."""
+def apply_stock_filters(qs, params, *, central_q: Q | None = None, central_in_scope: bool = True):
+    """
+    Filters that need the ``total_stock`` annotation (low_stock, has_stock). The minimum stock is
+    an alert of the Central (SYSPCC-045): ``low_stock`` compares its stock (``central_q``) and
+    matches nothing when the read does not cover it.
+    """
     low_stock = params.get('low_stock')
     has_stock = params.get('has_stock')
     if low_stock == 'true':
-        qs = qs.filter(total_stock__lte=F('min_stock'))
+        if not central_in_scope:
+            return qs.none()
+        if central_q is None:
+            qs = qs.filter(total_stock__lte=F('min_stock'))
+        else:
+            qs = qs.annotate(central_stock=stock_sum(central_q)).filter(central_stock__lte=F('min_stock'))
     if has_stock == 'true':
         qs = qs.filter(total_stock__gt=0)
     elif has_stock == 'false':

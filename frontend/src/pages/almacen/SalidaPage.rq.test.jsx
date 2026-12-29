@@ -8,6 +8,7 @@ import {
 } from '../../test/pickingFixtures';
 import { localISODate } from '../../utils/almacen';
 import SalidaPage from './SalidaPage';
+import { OBRA_A } from '../../test/warehouseFixtures';
 import { useAuth } from '../../context/useAuth';
 import * as api from '../../api/almacen';
 import { downloadResponse } from '../../utils/download';
@@ -69,10 +70,8 @@ describe('SalidaPage con RQ — carga de ítems pendientes', () => {
     expect(screen.queryByLabelText(/solicitado por/i)).not.toBeInTheDocument();
     expect(screen.queryByRole('combobox', { name: /ítem 1/i })).not.toBeInTheDocument(); // sin líneas libres
 
-    const warehouse = screen.getByLabelText(/^almacén/i);
-    expect(warehouse).toHaveValue('CENTRAL');
-    expect(warehouse).toBeDisabled();
-    expect(screen.getByText(/sale siempre del almacén central/i)).toBeInTheDocument();
+    // El RQ sale siempre del Central: es el almacén que se está registrando.
+    expect(screen.getByRole('group', { name: 'Almacén del registro' })).toHaveTextContent('Almacén Central');
   });
 
   it('las líneas entregables vienen marcadas con la cantidad sugerida y las bloqueadas explican por qué', async () => {
@@ -356,9 +355,9 @@ describe('SalidaPage — el RQ es opcional', () => {
     expect(screen.getByRole('combobox', { name: /rq pendiente por entregar/i })).toHaveValue('');
   });
 
-  it('el Almacén de Obra no ve el selector: sus entregas de RQ salen del central', async () => {
+  it('en un almacén de obra no hay selector de RQ: las entregas de RQ salen del Central', async () => {
     useAuth.mockReturnValue({ userRoles: ['SITE_WAREHOUSE'] });
-    renderWithProviders(<SalidaPage />);
+    renderWithProviders(<SalidaPage />, { warehouse: { active: OBRA_A } });
     await ready();
     expect(screen.queryByRole('combobox', { name: /rq pendiente por entregar/i })).not.toBeInTheDocument();
     expect(api.getDeliverableRequests).not.toHaveBeenCalled();

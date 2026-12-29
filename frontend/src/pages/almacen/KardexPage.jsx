@@ -5,8 +5,10 @@ import {
 } from 'lucide-react';
 import { getKardex, getCategories } from '../../api/almacen';
 import { useAuth } from '../../context/useAuth';
-import { MOVEMENT_CONFIG, WAREHOUSE_LABELS_FULL, ITEM_TYPE_LABELS } from '../../data/almacenConstants';
-import { ASSIGN_LOCATION_ROLES } from '../../data/almacenRoles';
+import { useActiveWarehouse, useWarehouseErrors } from '../../context/useActiveWarehouse';
+import { ScopeNote } from '../../components/almacen/scope';
+import { MOVEMENT_CONFIG, ITEM_TYPE_LABELS } from '../../data/almacenConstants';
+import { ASSIGN_LOCATION_ROLES, LOCATION_CENTRAL_TEXT } from '../../data/almacenRoles';
 import { formatISODate, formatQty, hasAnyRole } from '../../utils/almacen';
 import ItemFormModal from '../../components/almacen/ItemFormModal';
 import { LocationChip, VoucherCell } from '../../components/almacen/chips';
@@ -50,7 +52,9 @@ function MovementDate({ movement }) {
 export default function KardexPage() {
   const { id } = useParams();
   const { userRoles } = useAuth();
-  const canAssign = hasAnyRole(userRoles, ASSIGN_LOCATION_ROLES);
+  const { activeId, isCentral, isAll, canManageCatalog } = useActiveWarehouse();
+  const { check } = useWarehouseErrors();
+  const canAssign = isCentral && hasAnyRole(userRoles, ASSIGN_LOCATION_ROLES);
   const [state, setState] = useState({ status: 'loading', data: null });
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
@@ -69,12 +73,13 @@ export default function KardexPage() {
       const params = {};
       if (dateFrom) params.date_from = dateFrom;
       if (dateTo) params.date_to = dateTo;
-      const res = await getKardex(id, params);
+      const res = await getKardex(id, params, activeId);
       if (mine === seq.current) setState({ status: 'ready', data: res.data });
-    } catch {
+    } catch (err) {
+      check(err);
       if (mine === seq.current) setState({ status: 'error', data: null });
     }
-  }, [id, dateFrom, dateTo, rangeError]);
+  }, [id, dateFrom, dateTo, rangeError, activeId, check]);
 
   useEffect(() => {
     const timer = setTimeout(load, 0);
@@ -128,8 +133,9 @@ export default function KardexPage() {
                 <Chip tone="emerald">{item.category || ITEM_TYPE_LABELS[item.item_type] || 'Sin categoría'}</Chip>
                 <Chip>{unit || 'Sin unidad'}</Chip>
                 {item.size && <Chip>Talla {item.size}</Chip>}
-                <LocationChip item={item} />
+                {(isCentral || isAll) && <LocationChip item={item} />}
               </div>
+              <div className="mt-3"><ScopeNote /></div>
             </div>
             <div className="flex flex-wrap gap-2">
               <Link to={`/almacen/entrada?item=${item.id}`} className={btnSecondary}>
@@ -138,9 +144,11 @@ export default function KardexPage() {
               <Link to={`/almacen/salida?item=${item.id}`} className={btnSecondary}>
                 <ArrowUpFromLine size={15} aria-hidden="true" /> Registrar entrega
               </Link>
-              <button type="button" onClick={() => setEditing(true)} className={btnPrimary}>
-                <Pencil size={15} aria-hidden="true" /> Editar ítem
-              </button>
+              {canManageCatalog && (
+                <button type="button" onClick={() => setEditing(true)} className={btnPrimary}>
+                  <Pencil size={15} aria-hidden="true" /> Editar ítem
+                </button>
+              )}
             </div>
           </div>
 
@@ -151,7 +159,7 @@ export default function KardexPage() {
             <Detail label="Marca">{item.brand}</Detail>
             <Detail label="Modelo">{item.model_name}</Detail>
             <Detail label="Proyecto">{item.project_name || item.project_code}</Detail>
-            <Detail label="Stock mínimo">{Number(item.min_stock) > 0 ? formatQty(item.min_stock) : ''}</Detail>
+            <Detail label="Stock mínimo">{isCentral && Number(item.min_stock) > 0 ? formatQty(item.min_stock) : ''}</Detail>
             <div className="col-span-2 sm:col-span-3 lg:col-span-5">
               <Detail label="Observación">{item.observation}</Detail>
             </div>
@@ -173,8 +181,8 @@ export default function KardexPage() {
               {item.stocks.map((s) => (
                 <li key={s.id} className="flex items-center gap-1.5 text-sm text-gray-700">
                   <Warehouse size={13} className="text-gray-400" aria-hidden="true" />
-                  {WAREHOUSE_LABELS_FULL[s.warehouse_type] ?? s.warehouse_type}
-                  {s.project_code ? ` — ${s.project_code}` : ''}:
+                  {s.warehouse?.name ?? 'Almacén'}
+                  :{' '}
                   <strong className="tabular-nums">{formatQty(s.quantity)}</strong>
                 </li>
               ))}
@@ -301,6 +309,7 @@ export default function KardexPage() {
           item={item}
           categories={categories}
           canAssignLocation={canAssign}
+          {...(!isCentral && { permissionText: LOCATION_CENTRAL_TEXT })}
           onClose={() => setEditing(false)}
           onSaved={() => { setEditing(false); setReloadKey((k) => k + 1); }}
         />

@@ -1,14 +1,45 @@
 import client from './client';
 
+// SYSPCC-045 — las funciones reciben `warehouseId` explícito. Las lecturas lo mandan como
+// `?warehouse=<id>` (salvo los documentos pedidos por id) y las escrituras como `warehouse: <id>` en el cuerpo. Sin id (Logística con
+// «Todos los almacenes») no se envía nada.
+const scoped = (params, warehouseId) =>
+  warehouseId == null ? params : { ...params, warehouse: warehouseId };
+const readConfig = (params, warehouseId) => {
+  const merged = scoped(params, warehouseId);
+  return merged === undefined ? undefined : { params: merged };
+};
+const get = (url, params, warehouseId) => {
+  const config = readConfig(params, warehouseId);
+  return config ? client.get(url, config) : client.get(url);
+};
+
+// ── Almacenes (SYSPCC-045) ────────────────────────────────────────────────────
+
+/** GET /warehouse/scope/ — almacenes accesibles del usuario y el predeterminado. */
+export const getWarehouseScope = () => client.get('/warehouse/scope/');
+
+/** GET /warehouse/warehouses/ — paginado, acotado al alcance. */
+export const getWarehouses = (params) => client.get('/warehouse/warehouses/', { params });
+
+/** GET /warehouse/warehouses/available-projects/ — proyectos activos sin almacén (Jefe Logístico). */
+export const getAvailableProjects = () => client.get('/warehouse/warehouses/available-projects/');
+
+/** POST /warehouse/warehouses/ — `{ project, name? }`. */
+export const createWarehouse = (data) => client.post('/warehouse/warehouses/', data);
+
+/** PATCH /warehouse/warehouses/{id}/ — `{ name?, is_active? }`. */
+export const updateWarehouse = (id, data) => client.patch(`/warehouse/warehouses/${id}/`, data);
+
 // ── Inventory ─────────────────────────────────────────────────────────────────
 
 /** GET /warehouse/inventory/ — list items with stock levels */
-export const getInventory = (params) =>
-  client.get('/warehouse/inventory/', { params });
+export const getInventory = (params, warehouseId) =>
+  client.get('/warehouse/inventory/', { params: scoped(params, warehouseId) });
 
 /** GET /warehouse/inventory/{id}/ — single item detail */
-export const getInventoryItem = (id) =>
-  client.get(`/warehouse/inventory/${id}/`);
+export const getInventoryItem = (id, warehouseId) =>
+  get(`/warehouse/inventory/${id}/`, undefined, warehouseId);
 
 /** POST /warehouse/inventory/ — create new item */
 export const createInventoryItem = (data) =>
@@ -32,50 +63,50 @@ export const deleteInventoryItem = (id) =>
   client.delete(`/warehouse/inventory/${id}/`);
 
 /** GET /warehouse/inventory/{id}/kardex/ — movement history for one item */
-export const getKardex = (id, params) =>
-  client.get(`/warehouse/inventory/${id}/kardex/`, { params });
+export const getKardex = (id, params, warehouseId) =>
+  client.get(`/warehouse/inventory/${id}/kardex/`, { params: scoped(params, warehouseId) });
 
 /** GET /warehouse/inventory/categories/ — distinct category list */
 export const getCategories = () =>
   client.get('/warehouse/inventory/categories/');
 
 /** GET /warehouse/inventory/alerts/ — low-stock alerts */
-export const getAlerts = () =>
-  client.get('/warehouse/inventory/alerts/');
+export const getAlerts = (warehouseId) =>
+  get('/warehouse/inventory/alerts/', undefined, warehouseId);
 
 /** GET /warehouse/inventory/summary/ — dashboard KPIs */
-export const getSummary = () =>
-  client.get('/warehouse/inventory/summary/');
+export const getSummary = (warehouseId) =>
+  get('/warehouse/inventory/summary/', undefined, warehouseId);
 
 // ── Movements ─────────────────────────────────────────────────────────────────
 
 /** GET /warehouse/movements/ — list all movements */
-export const getMovements = (params) =>
-  client.get('/warehouse/movements/', { params });
+export const getMovements = (params, warehouseId) =>
+  client.get('/warehouse/movements/', { params: scoped(params, warehouseId) });
 
 /** POST /warehouse/movements/entry/ — register an entry */
-export const registerEntry = (data) =>
-  client.post('/warehouse/movements/entry/', data);
+export const registerEntry = (data, warehouseId) =>
+  client.post('/warehouse/movements/entry/', scoped(data, warehouseId));
 
 /** POST /warehouse/movements/batch-entry/ — register multiple entries in one request */
-export const registerEntryBatch = (data) =>
-  client.post('/warehouse/movements/batch-entry/', data);
+export const registerEntryBatch = (data, warehouseId) =>
+  client.post('/warehouse/movements/batch-entry/', scoped(data, warehouseId));
 
 /** POST /warehouse/movements/exit/ — register an exit */
-export const registerExit = (data) =>
-  client.post('/warehouse/movements/exit/', data);
+export const registerExit = (data, warehouseId) =>
+  client.post('/warehouse/movements/exit/', scoped(data, warehouseId));
 
 /** POST /warehouse/movements/batch-exit/ — register multiple exits in one request */
-export const registerExitBatch = (data) =>
-  client.post('/warehouse/movements/batch-exit/', data);
+export const registerExitBatch = (data, warehouseId) =>
+  client.post('/warehouse/movements/batch-exit/', scoped(data, warehouseId));
 
 /** GET /warehouse/movements/{id}/voucher/ — voucher data for printing */
 export const getVoucher = (id) =>
   client.get(`/warehouse/movements/${id}/voucher/`);
 
 /** GET /warehouse/inventory/{id}/recent-movements/ — last 5 movements for an item */
-export const getRecentMovements = (id) =>
-  client.get(`/warehouse/inventory/${id}/recent-movements/`);
+export const getRecentMovements = (id, warehouseId) =>
+  get(`/warehouse/inventory/${id}/recent-movements/`, undefined, warehouseId);
 
 // ── Pending RQ requests for warehouse ─────────────────────────────────────
 
@@ -153,15 +184,15 @@ export const assignLocations = (assignments) =>
   client.post('/warehouse/inventory/assign-locations/', { assignments });
 
 /** GET /warehouse/inventory/movement-summary/ — INV. INICIAL / INGRESOS / EGRESOS / STOCK por ítem */
-export const getMovementSummary = (params) =>
-  client.get('/warehouse/inventory/movement-summary/', { params });
+export const getMovementSummary = (params, warehouseId) =>
+  client.get('/warehouse/inventory/movement-summary/', { params: scoped(params, warehouseId) });
 
 /**
  * POST /warehouse/movements/epp-delivery/ — entrega de EPP a un trabajador (exige fecha). Desde
  * SYSPCC-041 el N° de vale ya no se escribe: el servidor genera la guía `internal_guide_number`.
  */
-export const registerEppDelivery = (data) =>
-  client.post('/warehouse/movements/epp-delivery/', data);
+export const registerEppDelivery = (data, warehouseId) =>
+  client.post('/warehouse/movements/epp-delivery/', scoped(data, warehouseId));
 
 /** GET /warehouse/personal-lookup/?search= — solo id, nombre, puesto y código de proyecto (mín. 3 letras) */
 export const lookupPersonal = (search) =>
@@ -175,14 +206,16 @@ export const linkPersonal = (data) =>
 const getBlob = (url, params) => client.get(url, { params, responseType: 'blob' });
 
 /** Excel del inventario con los filtros activos. */
-export const exportInventory = (params) => getBlob('/warehouse/inventory/export/', params);
+export const exportInventory = (params, warehouseId) =>
+  getBlob('/warehouse/inventory/export/', scoped(params, warehouseId));
 
 /** Excel del resumen de movimiento (`include_movements: true` agrega INGRESOS y EGRESOS). */
-export const exportMovementSummary = (params) =>
-  getBlob('/warehouse/inventory/movement-summary/export/', params);
+export const exportMovementSummary = (params, warehouseId) =>
+  getBlob('/warehouse/inventory/movement-summary/export/', scoped(params, warehouseId));
 
 /** Excel de movimientos; `layout: 'excel_pcc'` entrega las hojas INGRESOS y EGRESOS de su libro. */
-export const exportMovements = (params) => getBlob('/warehouse/movements/export/', params);
+export const exportMovements = (params, warehouseId) =>
+  getBlob('/warehouse/movements/export/', scoped(params, warehouseId));
 
 /** PDF del vale de un grupo de movimientos. */
 export const downloadGroupPdf = (groupId) =>

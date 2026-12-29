@@ -29,7 +29,7 @@ from apps.warehouse.models import (
 from apps.warehouse.services import movements
 from apps.warehouse.services.rq_fulfillment import deliver_request_items, reverse_delivery
 
-from .conftest import client_for
+from .conftest import client_for, grant_logistics
 from .import_workbooks import D1, D3, entry_row, standard_workbook, summary_row
 from .test_import_confirm import confirm, preview
 
@@ -163,6 +163,11 @@ class TestDeploymentWindow:
 # ──────────────────────────── write paths, expected warehouse ────────────────────────────
 
 class TestExpectedWarehousePerWritePath:
+    @pytest.fixture(autouse=True)
+    def _stores(self, make_stores, central_warehouse, project):
+        make_stores(project)
+        grant_logistics(central_warehouse)
+
     @pytest.mark.parametrize('warehouse, with_project, code', [
         ('CENTRAL', False, 'CENTRAL'),
         ('CENTRAL', True, 'CENTRAL'),
@@ -188,8 +193,11 @@ class TestExpectedWarehousePerWritePath:
         assert (stock.warehouse.code, stock.warehouse_type, stock.quantity) == (expected, warehouse, 8)
         assert set(InventoryMovement.objects.values_list('warehouse', flat=True)) == {warehouse}
 
-    @pytest.mark.parametrize('warehouse, code', [('CENTRAL', 'CENTRAL'), ('SITE', 'SITE')])
-    def test_batch_entry_and_exit_by_api(self, make_item, central_warehouse, warehouse, code):
+    # SYSPCC-045: the legacy code SITE means the only project warehouse, and forces its project.
+    @pytest.mark.parametrize('warehouse, code', [('CENTRAL', 'CENTRAL'), ('SITE', 'OBRA-{p}')])
+    def test_batch_entry_and_exit_by_api(self, make_item, central_warehouse, warehouse, code, project):
+        code = code.format(p=project.code)
+        owner = project.pk if warehouse == 'SITE' else None
         first, second = make_item(), make_item('EPP000002', 'LENTE')
         client = client_for(central_warehouse)
         lines = [{'inventory': first.pk, 'quantity': 5}, {'inventory': second.pk, 'quantity': 7}]
@@ -205,8 +213,8 @@ class TestExpectedWarehousePerWritePath:
         assert (entry.status_code, out.status_code) == (201, 201), (entry.content, out.content)
         assert codes(MovementGroup) == [code, code]
         assert codes(InventoryMovement) == [code] * 3
-        assert rows_of(first) == [(code, warehouse, None, Decimal('3'))]
-        assert rows_of(second) == [(code, warehouse, None, Decimal('7'))]
+        assert rows_of(first) == [(code, warehouse, owner, Decimal('3'))]
+        assert rows_of(second) == [(code, warehouse, owner, Decimal('7'))]
 
     def test_partial_deliveries_and_their_reversal(self, make_item, central_warehouse, ops_rq):
         item = make_item()
@@ -272,8 +280,10 @@ class TestExpectedWarehousePerWritePath:
 
 class TestRqEndToEnd:
     @pytest.fixture
-    def scenario(self, make_item, central_warehouse, ops_rq, project, department):
+    def scenario(self, make_item, central_warehouse, ops_rq, project, department, make_stores):
         """4 units in the Central; 100 on a site and 50 in an office that must never count."""
+        make_stores(project)
+        grant_logistics(central_warehouse)
         item = make_item()
         move('entry', item, 4, 'CENTRAL', None, central_warehouse)
         move('entry', item, 100, 'SITE', project, central_warehouse)
@@ -346,8 +356,10 @@ class TestRqEndToEnd:
         assert Decimal(str(master_row['quantity_attended'])) == 7
 
     def test_the_automatic_dispatch_never_takes_site_or_office_stock(
-        self, make_item, central_warehouse, rq_logistics_supervisor, adm_rq, project,
+        self, make_item, central_warehouse, rq_logistics_supervisor, adm_rq, project, make_stores,
     ):
+        make_stores(project)
+        grant_logistics(central_warehouse)
         item = make_item()
         move('entry', item, 100, 'SITE', project, central_warehouse)
         move('entry', item, 2, 'CENTRAL', None, central_warehouse)
@@ -367,8 +379,10 @@ class TestRqEndToEnd:
 # ──────────────────────────── invariant ────────────────────────────
 
 def test_stock_equals_the_net_of_the_movements_in_every_warehouse(
-    make_item, central_warehouse, project, ops_rq,
+    make_item, central_warehouse, project, ops_rq, make_stores,
 ):
+    make_stores(project)
+    grant_logistics(central_warehouse)
     items = [make_item(), make_item('EPP000002', 'LENTE')]
     steps = [
         ('entry', 0, '20', 'CENTRAL', None), ('entry', 1, '8.500', 'CENTRAL', project),

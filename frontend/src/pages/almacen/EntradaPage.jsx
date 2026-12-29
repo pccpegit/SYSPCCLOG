@@ -4,27 +4,26 @@ import {
   ArrowDownToLine, CheckCircle, Download, Loader2, MapPinOff, Plus, RotateCcw, Trash2,
 } from 'lucide-react';
 import { downloadGroupPdf, getInventory, registerEntryBatch } from '../../api/almacen';
-import { useAuth } from '../../context/useAuth';
+import { useActiveWarehouse, useWarehouseDirtyGuard, useWarehouseErrors } from '../../context/useActiveWarehouse';
 import { useToast } from '../../context/useToast';
 import useFileDownload from '../../hooks/useFileDownload';
 import useFocusFirstInvalid from '../../hooks/useFocusFirstInvalid';
 import NumberInput from '../../components/ui/NumberInput';
 import ClearFormDialog from '../../components/almacen/ClearFormDialog';
 import ItemCombobox from '../../components/almacen/ItemCombobox';
+import { RegisteringIn, RequireOperableWarehouse } from '../../components/almacen/scope';
+import { REGISTERING_IN_ID } from '../../components/almacen/registeringIn';
 import { Banner, Card, ErrorBlock, Field, FocusHeading, LoadingBlock, PageHeader } from '../../components/almacen/ui';
 import { btnPrimary, btnSecondary, inputCls } from '../../components/almacen/uiStyles';
-import { ENTRY_SOURCES, FLOOR_OPTIONS, WAREHOUSES } from '../../data/almacenConstants';
-import { LOGISTICS_ROLES } from '../../data/almacenRoles';
-import { extractErrorMessage } from '../../utils/apiErrors';
+import { ENTRY_SOURCES, FLOOR_OPTIONS } from '../../data/almacenConstants';
 import {
-  compact, countErrors, formatQty, floorLabel, hasAnyRole, localISODate, nextLineId, validateMovementDate, validateQuantity,
+  compact, countErrors, formatQty, floorLabel, localISODate, nextLineId, scopeStock, validateMovementDate, validateQuantity,
 } from '../../utils/almacen';
 
 const newLine = (inventory = '') => ({ id: nextLineId(), inventory, quantity: '', tag: '', notes: '' });
 
-const makeHeader = (siteOnly = false) => ({
+const makeHeader = () => ({
   movement_date: localISODate(),
-  warehouse: siteOnly ? 'SITE' : 'CENTRAL',
   source_type: 'PURCHASE',
   supplier_name: '',
   po_number: '',
@@ -44,19 +43,22 @@ const NO_GUIDE_SOURCES = new Set(['INITIAL_LOAD', 'ADJUSTMENT']);
  * La ubicación exacta se asigna después en Inventario (fase 3).
  */
 export default function EntradaPage() {
+  return (
+    <RequireOperableWarehouse action="un ingreso">
+      <EntradaForm />
+    </RequireOperableWarehouse>
+  );
+}
+
+function EntradaForm() {
   const { showToast } = useToast();
-  const { userRoles } = useAuth();
+  const { activeId, isCentral, scopeName } = useActiveWarehouse();
+  const { describe, describeDownload, check } = useWarehouseErrors();
   const [searchParams] = useSearchParams();
   const preselected = searchParams.get('item') ?? '';
   const download = useFileDownload();
 
-  // Only «Almacén de Obra» (no Central role and no logistics role) is bound to the site warehouse:
-  // the server answers 403 for any other warehouse, so don't let the form get filled in first.
-  const siteOnly = userRoles.includes('SITE_WAREHOUSE')
-    && !userRoles.includes('CENTRAL_WAREHOUSE')
-    && !hasAnyRole(userRoles, LOGISTICS_ROLES);
-
-  const [header, setHeader] = useState(() => makeHeader(siteOnly));
+  const [header, setHeader] = useState(makeHeader);
   const [lines, setLines] = useState(() => [newLine(preselected)]);
   const [catalog, setCatalog] = useState({ status: 'loading', items: [] });
   const [saving, setSaving] = useState(false);
@@ -70,13 +72,14 @@ export default function EntradaPage() {
 
   const loadCatalog = useCallback(async () => {
     try {
-      const res = await getInventory({ no_page: true });
+      const res = await getInventory({ no_page: true }, activeId);
       const data = res.data?.results ?? res.data ?? [];
       setCatalog({ status: 'ready', items: Array.isArray(data) ? data : [] });
-    } catch {
+    } catch (err) {
+      check(err);
       setCatalog({ status: 'error', items: [] });
     }
-  }, []);
+  }, [activeId, check]);
 
   useEffect(() => {
     const timer = setTimeout(loadCatalog, 0);
@@ -155,7 +158,6 @@ export default function EntradaPage() {
           notes: l.notes.trim(),
         })),
         ...compact({
-          warehouse: header.warehouse,
           source_type: effectiveSource,
           movement_date: header.movement_date,
           supplier_name: header.supplier_name,
@@ -165,8 +167,9 @@ export default function EntradaPage() {
           internal_transfer: header.internal ? `Desde ${floorLabel(Number(header.origin_floor))}` : '',
           notes: header.notes,
         }),
-      });
-      const pending = new Set(touched.filter((i) => i.location_status !== 'EXACT').map((i) => i.id)).size;
+      }, activeId);
+      // La ubicación por pabellón solo existe en el Almacén Central.
+      const pending = isCentral ? new Set(touched.filter((i) => i.location_status !== 'EXACT').map((i) => i.id)).size : 0;
       const groupNumber = data?.group_number ?? '';
       // The voucher number is only part of the message when the server returned one.
       showToast({ type: 'success', message: groupNumber ? `Ingreso registrado. Vale interno ${groupNumber}` : 'Ingreso registrado.' });
@@ -180,7 +183,7 @@ export default function EntradaPage() {
       }
     } catch (err) {
       // Además del aviso pasajero, queda un mensaje fijo junto a los botones hasta el próximo intento.
-      const message = extractErrorMessage(err, 'No se pudo registrar el ingreso. Intente nuevamente.');
+      const message = describe(err, 'No se pudo registrar el ingreso. Intente nuevamente.');
       setSubmitError(message);
       showToast({ type: 'error', message, duration: 8000 });
     } finally {
@@ -190,7 +193,7 @@ export default function EntradaPage() {
   };
 
   const reset = () => {
-    setHeader(makeHeader(siteOnly));
+    setHeader(makeHeader());
     setLines([newLine()]);
     setErrors({});
     setSubmitError('');
@@ -206,6 +209,7 @@ export default function EntradaPage() {
     else reset();
   };
   const errorCount = countErrors(errors);
+  useWarehouseDirtyGuard(dirty && !result);
 
   if (result) {
     return (
@@ -215,6 +219,7 @@ export default function EntradaPage() {
             <CheckCircle size={32} className="text-emerald-500" aria-hidden="true" />
           </div>
           <FocusHeading>Ingreso registrado</FocusHeading>
+          <p className="text-sm text-gray-600 mb-1">Almacén: <strong>{scopeName}</strong></p>
           <p className="text-sm text-gray-600 mb-1">
             {result.count} {result.count === 1 ? 'ítem registrado' : 'ítems registrados'}.
             {result.groupNumber && <> Vale interno <strong className="font-mono">{result.groupNumber}</strong>.</>}
@@ -231,7 +236,7 @@ export default function EntradaPage() {
             {result.groupId && (
               <button
                 type="button"
-                onClick={() => download.run(() => downloadGroupPdf(result.groupId), `${result.groupNumber || 'vale'}.pdf`, 'No se pudo descargar el vale. Intente nuevamente.')}
+                onClick={() => download.run(() => downloadGroupPdf(result.groupId), `${result.groupNumber || 'vale'}.pdf`, (err) => describeDownload(err, 'No se pudo descargar el vale. Intente nuevamente.'))}
                 aria-disabled={download.busy}
                 className={`${btnPrimary} flex-1`}
               >
@@ -252,17 +257,14 @@ export default function EntradaPage() {
       <PageHeader title="Ingreso de material" subtitle="Registre lo recibido en el almacén (recepción, control y almacenamiento)." icon={ArrowDownToLine} />
 
       <form ref={formRef} onSubmit={(e) => { e.preventDefault(); submit(false); }} noValidate className="space-y-5">
+        <RegisteringIn />
+
         <Card className="p-5 sm:p-7 space-y-5">
           <h2 className="text-xs font-semibold text-gray-500 uppercase tracking-wide font-display">Datos generales</h2>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
             <Field label="Fecha del ingreso" required error={errors.movement_date}>
               <input type="date" value={header.movement_date} max={localISODate()} onChange={setH('movement_date')} className={inputCls(!!errors.movement_date)} />
-            </Field>
-            <Field label="Almacén" required hint={siteOnly ? 'Su rol solo opera el almacén de obra.' : undefined}>
-              <select value={header.warehouse} onChange={setH('warehouse')} disabled={siteOnly} className={inputCls()}>
-                {WAREHOUSES.map((w) => <option key={w.value} value={w.value}>{w.label}</option>)}
-              </select>
             </Field>
           </div>
           {dateCheck.warning && <Banner tone="amber" live>{dateCheck.warning}</Banner>}
@@ -306,25 +308,28 @@ export default function EntradaPage() {
             <Banner tone="amber">Sin guía de remisión: se registrará, pero la recepción quedará sin documento.</Banner>
           )}
 
-          <div className="space-y-3">
-            <label className="flex items-center gap-2 min-h-11 cursor-pointer select-none w-fit">
-              <input
-                type="checkbox"
-                checked={header.internal}
-                onChange={(e) => setHeader((prev) => ({ ...prev, internal: e.target.checked, origin_floor: e.target.checked ? prev.origin_floor : '' }))}
-                className="w-4 h-4 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500"
-              />
-              <span className="text-sm text-gray-700">Es transferencia interna</span>
-            </label>
-            {header.internal && (
-              <Field label="Piso de origen" required error={errors.origin_floor} className="max-w-xs">
-                <select value={header.origin_floor} onChange={setH('origin_floor')} className={inputCls(!!errors.origin_floor)}>
-                  <option value="">Seleccione…</option>
-                  {FLOOR_OPTIONS.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
-                </select>
-              </Field>
-            )}
-          </div>
+          {/* La transferencia entre pisos solo existe en el Almacén Central. */}
+          {isCentral && (
+            <div className="space-y-3">
+              <label className="flex items-center gap-2 min-h-11 cursor-pointer select-none w-fit">
+                <input
+                  type="checkbox"
+                  checked={header.internal}
+                  onChange={(e) => setHeader((prev) => ({ ...prev, internal: e.target.checked, origin_floor: e.target.checked ? prev.origin_floor : '' }))}
+                  className="w-4 h-4 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500"
+                />
+                <span className="text-sm text-gray-700">Es transferencia interna</span>
+              </label>
+              {header.internal && (
+                <Field label="Piso de origen" required error={errors.origin_floor} className="max-w-xs">
+                  <select value={header.origin_floor} onChange={setH('origin_floor')} className={inputCls(!!errors.origin_floor)}>
+                    <option value="">Seleccione…</option>
+                    {FLOOR_OPTIONS.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
+                  </select>
+                </Field>
+              )}
+            </div>
+          )}
 
           <Field label="Observación general">
             <textarea rows={2} value={header.notes} onChange={setH('notes')} className={`${inputCls()} resize-none`} placeholder="Observaciones, diferencias o daños detectados (opcional)" />
@@ -344,7 +349,7 @@ export default function EntradaPage() {
               {lines.map((line, idx) => {
                 const item = itemById(line.inventory);
                 const lineErr = errors.lines?.[line.id] ?? {};
-                const stock = Number(item?.total_stock ?? 0);
+                const stock = scopeStock(item);
                 const qty = Number(line.quantity) || 0;
                 return (
                   <li key={line.id} className="relative rounded-xl border border-gray-100 bg-gray-50 p-4">
@@ -370,7 +375,7 @@ export default function EntradaPage() {
                           <p className="text-xs text-gray-600 flex flex-wrap items-center gap-x-4 gap-y-1">
                             <span>Stock actual: <strong className="tabular-nums">{formatQty(stock)}</strong></span>
                             {qty > 0 && <span className="text-emerald-700 dark:text-emerald-400">Después del ingreso: <strong className="tabular-nums">{formatQty(stock + qty)}</strong></span>}
-                            {item.location_status !== 'EXACT' && (
+                            {isCentral && item.location_status !== 'EXACT' && (
                               <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300"><MapPinOff size={12} aria-hidden="true" /> Pendiente de ubicar</span>
                             )}
                           </p>
@@ -420,12 +425,13 @@ export default function EntradaPage() {
           <button
             type="button"
             onClick={() => submit(true)}
+            aria-describedby={REGISTERING_IN_ID}
             aria-disabled={saving || catalog.status !== 'ready'}
             className={btnSecondary}
           >
             Registrar y agregar otro
           </button>
-          <button type="submit" aria-disabled={saving || catalog.status !== 'ready'} className={`${btnPrimary} sm:ml-auto`}>
+          <button type="submit" aria-describedby={REGISTERING_IN_ID} aria-disabled={saving || catalog.status !== 'ready'} className={`${btnPrimary} sm:ml-auto`}>
             {saving
               ? <><Loader2 size={16} className="animate-spin" aria-hidden="true" /> Registrando…</>
               : <><ArrowDownToLine size={16} aria-hidden="true" /> Registrar ingreso</>}

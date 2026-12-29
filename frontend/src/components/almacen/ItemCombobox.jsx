@@ -1,6 +1,6 @@
 import { useId, useMemo, useState } from 'react';
 import { ChevronDown, Search } from 'lucide-react';
-import { foldText, formatQty, locationInfo } from '../../utils/almacen';
+import { foldText, formatQty, scopeStock, locationInfo } from '../../utils/almacen';
 import { inputCls } from './uiStyles';
 
 const MAX_VISIBLE = 40;
@@ -19,7 +19,7 @@ export default function ItemCombobox({
   loading = false,
   disabled = false,
   requireStock = false,
-  getStock = (item) => Number(item.total_stock ?? 0),
+  getStock = scopeStock,
   placeholder = 'Buscar ítem por código o descripción…',
   'aria-invalid': ariaInvalid,
   'aria-describedby': ariaDescribedBy,

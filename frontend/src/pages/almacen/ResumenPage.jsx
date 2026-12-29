@@ -3,6 +3,8 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Download, Loader2, Scale, Search } from 'lucide-react';
 import { exportMovementSummary, getCategories, getMovementSummary } from '../../api/almacen';
 import { getProjects } from '../../api/core';
+import { useActiveWarehouse, useWarehouseErrors } from '../../context/useActiveWarehouse';
+import { ScopeNote } from '../../components/almacen/scope';
 import useFileDownload from '../../hooks/useFileDownload';
 import useFilterAnnouncer from '../../hooks/useFilterAnnouncer';
 import { FLOOR_OPTIONS } from '../../data/almacenConstants';
@@ -38,6 +40,9 @@ const NUM = 'px-4 py-3 text-right tabular-nums';
 export default function ResumenPage() {
   const navigate = useNavigate();
   const download = useFileDownload();
+  const { activeId, isCentral, isAll } = useActiveWarehouse();
+  const { check, describeDownload } = useWarehouseErrors();
+  const showLocation = isCentral || isAll;
   const [state, setState] = useState({ status: 'loading', rows: [], total: 0, meta: null });
   const [projects, setProjects] = useState([]);
   const [categories, setCategories] = useState([]);
@@ -89,14 +94,15 @@ export default function ResumenPage() {
       const res = await getMovementSummary({
         page, page_size: PAGE_SIZE,
         ...buildParams({ dateFrom, dateTo, search, category, floor, project, onlyMovement, onlyZero }),
-      });
+      }, activeId);
       if (mine !== seq.current) return;
       const rows = res.data?.results ?? [];
       setState({ status: 'ready', rows, total: res.data?.count ?? rows.length, meta: res.data?.meta ?? null });
-    } catch {
+    } catch (err) {
+      check(err);
       if (mine === seq.current) setState({ status: 'error', rows: [], total: 0, meta: null });
     }
-  }, [page, dateFrom, dateTo, search, category, floor, project, onlyMovement, onlyZero, rangeError]);
+  }, [page, dateFrom, dateTo, search, category, floor, project, onlyMovement, onlyZero, rangeError, activeId, check]);
 
   useEffect(() => {
     const timer = setTimeout(load, search ? 400 : 0);
@@ -122,9 +128,9 @@ export default function ResumenPage() {
     () => exportMovementSummary({
       ...buildParams(filters),
       ...(includeMovements ? { include_movements: 'true' } : {}),
-    }),
+    }, activeId),
     `resumen_movimiento_${localISODate()}.xlsx`,
-    'No se pudo exportar el resumen. Intente nuevamente.',
+    (err) => describeDownload(err, 'No se pudo exportar el resumen. Intente nuevamente.'),
   );
 
   return (
@@ -140,6 +146,8 @@ export default function ResumenPage() {
           </button>
         )}
       />
+
+      <ScopeNote />
 
       <Card className="p-4 space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
@@ -165,13 +173,15 @@ export default function ResumenPage() {
               {categories.map((c) => <option key={c} value={c}>{c}</option>)}
             </select>
           </div>
-          <div className="lg:col-span-2">
-            <label htmlFor="res-floor" className="block text-xs font-semibold text-gray-600 mb-1.5 font-display">Piso</label>
-            <select id="res-floor" value={floor} onChange={(e) => change(setFloor)(e.target.value)} className={inputCls()}>
-              <option value="">Todos</option>
-              {FLOOR_OPTIONS.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
-            </select>
-          </div>
+          {showLocation && (
+            <div className="lg:col-span-2">
+              <label htmlFor="res-floor" className="block text-xs font-semibold text-gray-600 mb-1.5 font-display">Piso</label>
+              <select id="res-floor" value={floor} onChange={(e) => change(setFloor)(e.target.value)} className={inputCls()}>
+                <option value="">Todos</option>
+                {FLOOR_OPTIONS.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
+              </select>
+            </div>
+          )}
         </div>
         {rangeError && <p id="res-range-error" role="alert" className="text-xs font-medium text-red-600 dark:text-red-400">{rangeError}</p>}
 
@@ -243,7 +253,7 @@ export default function ResumenPage() {
                   <th scope="col" className={`${thCls} text-right`}>Ingresos</th>
                   <th scope="col" className={`${thCls} text-right`}>Egresos</th>
                   <th scope="col" className={`${thCls} text-right`}>Stock actual</th>
-                  <th scope="col" className={thCls}>Ubicación</th>
+                  {showLocation && <th scope="col" className={thCls}>Ubicación</th>}
                   <th scope="col" className={thCls}>Observación</th>
                   <th scope="col" className={thCls}>Proyecto</th>
                 </tr>
@@ -270,7 +280,7 @@ export default function ResumenPage() {
                     <td className={`${NUM} text-emerald-700 dark:text-emerald-400`}>{formatQty(row.entries)}</td>
                     <td className={`${NUM} text-rose-600 dark:text-rose-400`}>{formatQty(row.exits)}</td>
                     <td className={`${NUM} font-bold ${row.closing_stock <= 0 ? 'text-red-600 dark:text-red-400' : 'text-gray-900'}`}>{formatQty(row.closing_stock)}</td>
-                    <td className="px-4 py-3 text-xs font-mono text-gray-700 whitespace-nowrap">{row.location || '—'}</td>
+                    {showLocation && <td className="px-4 py-3 text-xs font-mono text-gray-700 whitespace-nowrap">{row.location || '—'}</td>}
                     <td className="px-4 py-3 text-xs text-gray-600 max-w-[14rem] break-words">{row.observation || '—'}</td>
                     <td className="px-4 py-3 text-xs text-gray-600 whitespace-nowrap">{row.project_name || row.project_code || '—'}</td>
                   </tr>
@@ -286,7 +296,7 @@ export default function ResumenPage() {
                     <td className={`${NUM} text-emerald-700 dark:text-emerald-400`}>{formatQty(totals.entries)}</td>
                     <td className={`${NUM} text-rose-600 dark:text-rose-400`}>{formatQty(totals.exits)}</td>
                     <td className={NUM}>{formatQty(totals.closing)}</td>
-                    <td colSpan={3} />
+                    <td colSpan={showLocation ? 3 : 2} />
                   </tr>
                 </tfoot>
               )}

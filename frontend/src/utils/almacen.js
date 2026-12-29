@@ -77,16 +77,19 @@ export const FLOOR_LABELS = { 1: '1er piso', 2: '2do piso' };
 export const floorLabel = (floor) => FLOOR_LABELS[floor] ?? '';
 
 /**
- * Stock disponible de un ítem en un almacén, en el pool sin proyecto (el mismo
- * alcance que descuentan las salidas del backend). Si el ítem no trae el detalle
- * de stocks se usa el total.
+ * Stock de un ítem en el almacén consultado (`scope_stock`, calculado por el servidor;
+ * con «Todos los almacenes» es la suma). Sin el dato se asume 0: nunca el total global.
  */
-export function availableStock(item, warehouse) {
-  if (!item) return 0;
-  if (!Array.isArray(item.stocks)) return Number(item.total_stock ?? 0);
-  return item.stocks
-    .filter((s) => s.warehouse_type === warehouse && !s.project_id && !s.department_id)
-    .reduce((acc, s) => acc + Number(s.quantity ?? 0), 0);
+export const scopeStock = (item) => Number(item?.scope_stock ?? 0);
+
+const LEGACY_WAREHOUSE_NAMES = { CENTRAL: 'Almacén Central', SITE: 'Almacén de Obra', OFFICE: 'Oficina' };
+
+/** Nombre del almacén de un movimiento o vale (`warehouse: {name}`; `warehouse_code` es el texto anterior). */
+export function warehouseName(record) {
+  const value = record?.warehouse;
+  if (value && typeof value === 'object') return value.name ?? '';
+  const code = record?.warehouse_code ?? value;
+  return LEGACY_WAREHOUSE_NAMES[code] ?? code ?? '';
 }
 
 /** Estado de ubicación para mostrar: exacta o pendiente (con el piso si se conoce). */

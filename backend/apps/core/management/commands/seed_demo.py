@@ -55,6 +55,10 @@ def warn_if_password_generated(command):
 # Demo users data
 # ---------------------------------------------------------------------------
 
+# SYSPCC-045: the demo site keeper and the project whose warehouse it operates.
+DEMO_SITE_KEEPER = 'psalas'
+DEMO_SITE_KEEPER_PROJECT = 'PROY-2026-001'
+
 DEMO_USERS = [
     {
         'username': 'jrodriguez',
@@ -1100,6 +1104,7 @@ class Command(BaseCommand):
 
         # ── Step 2: Projects ───────────────────────────────────
         projects_map = self._seed_projects(Project, ProjectBudgetLine)
+        self._assign_site_keeper(UserRole, users_map, projects_map)
 
         # ── Step 3: Departments ────────────────────────────────
         departments_map = self._seed_departments(Department, users_map)
@@ -1204,6 +1209,8 @@ class Command(BaseCommand):
 
             # Seed roles
             for role_entry in roles_data:
+                if role_entry['role'] == 'SITE_WAREHOUSE':
+                    continue    # assigned with its project: _assign_site_keeper
                 UserRole.objects.get_or_create(
                     user=user,
                     role=role_entry['role'],
@@ -1235,6 +1242,21 @@ class Command(BaseCommand):
             )
         )
         return users_map
+
+    def _assign_site_keeper(self, UserRole, users_map, projects_map):
+        """
+        SYSPCC-045: a site keeper only operates the warehouse of its projects, so the demo one is
+        tied to the first project (its warehouse and stock come from DEMO_INVENTORY_STOCK).
+        """
+        keeper = users_map.get(DEMO_SITE_KEEPER)
+        project = projects_map.get(DEMO_SITE_KEEPER_PROJECT)
+        if keeper is None or project is None:
+            return
+        UserRole.objects.filter(user=keeper, role='SITE_WAREHOUSE', project__isnull=True).delete()
+        UserRole.objects.get_or_create(
+            user=keeper, role='SITE_WAREHOUSE', project=project, department_obj=None,
+            defaults={'is_primary': True},
+        )
 
     def _seed_projects(self, Project, ProjectBudgetLine):
         self.stdout.write('Seeding demo projects...')

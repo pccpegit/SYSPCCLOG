@@ -24,8 +24,12 @@ import openpyxl
 import pytest
 from django.utils import timezone
 
+from apps.core.enums import RoleChoices
+from apps.core.models import UserRole
 from apps.warehouse.models import Inventory, InventoryMovement, InventoryStock
 from apps.warehouse.services import movements as svc
+
+from .conftest import grant_logistics
 
 from .import_workbooks import D1, build_workbook, catalog_row, entry_row, exit_row
 from .qa_support import INVENTORY, MOVEMENTS, confirm, snapshot_database, tolerant_client, upload
@@ -50,6 +54,22 @@ def _no_pdf_task(monkeypatch):
     )
     with mock.patch('apps.warehouse.views._enqueue_group_pdf_upload'):
         yield
+
+
+@pytest.fixture(autouse=True)
+def site_project(central_warehouse, make_stores, project):
+    """
+    SYSPCC-045: the actor of these sequences writes everywhere: Central, the warehouse of its
+    project (what the legacy code SITE means for it) and, being Logistics, OFFICE.
+    """
+    make_stores(project)
+    grant_logistics(central_warehouse)
+    UserRole.objects.create(user=central_warehouse, role=RoleChoices.SITE_WAREHOUSE, project=project)
+    return project
+
+
+def _project_of(warehouse, project):
+    return project.pk if warehouse == 'SITE' else None
 
 
 @pytest.fixture
@@ -132,12 +152,13 @@ OPERATIONS = [_op_entry, _op_entry, _op_exit, _op_exit, _op_exit, _op_batch_entr
               _op_batch_exit, _op_epp, _op_epp, _op_transfer]
 
 
-def _adjust(rng, items, user):
+def _adjust(rng, items, user, project):
     """Adjustments go through the service (there is no endpoint): + or - some units."""
     item = rng.choice(items)
     delta = Decimal(rng.choice(['1', '-1', '2', '-3', '0.5', '-0.5'] if item.unit != 'EA' else ['1', '-1', '2', '-3']))
+    warehouse = rng.choice(WAREHOUSES)
     try:
-        svc.register_adjustment(item, delta, rng.choice(WAREHOUSES), None, 'conteo', user,
+        svc.register_adjustment(item, delta, warehouse, _project_of(warehouse, project), 'conteo', user,
                                 movement_date=timezone.localdate())
     except ValueError:
         return 'adjust-refused', 400
@@ -190,7 +211,7 @@ def _stock(inventory, warehouse):
 
 
 @pytest.mark.parametrize('seed', SEEDS)
-def test_random_operations_never_break_stock_or_kardex(seed, central_warehouse, items):
+def test_random_operations_never_break_stock_or_kardex(seed, central_warehouse, items, site_project):
     rng = random.Random(seed)
     client = tolerant_client(central_warehouse)
     person_name = 'Persona Aleatoria Prueba'
@@ -200,7 +221,8 @@ def test_random_operations_never_break_stock_or_kardex(seed, central_warehouse, 
     for item in items:
         for warehouse in WAREHOUSES:
             svc.register_entry_batch(
-                items_data=[{'inventory_id': item.pk, 'quantity': 20}], warehouse=warehouse, project_id=None,
+                items_data=[{'inventory_id': item.pk, 'quantity': 20}], warehouse=warehouse,
+                project_id=_project_of(warehouse, site_project),
                 source_type='PURCHASE', supplier_name='', invoice_number='', notes='',
                 registered_by=central_warehouse, movement_date=timezone.localdate() - timedelta(days=30),
             )
@@ -210,7 +232,7 @@ def test_random_operations_never_break_stock_or_kardex(seed, central_warehouse, 
         if rng.random() < 0.08:
             name, status = _import_book(rng, client, central_warehouse)
         elif rng.random() < 0.12:
-            name, status = _adjust(rng, items, central_warehouse)
+            name, status = _adjust(rng, items, central_warehouse, site_project)
         else:
             name, response = rng.choice(OPERATIONS)(rng, client, items, person_name)
             status = response.status_code

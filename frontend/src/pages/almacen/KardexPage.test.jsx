@@ -90,9 +90,9 @@ describe('KardexPage', () => {
     view();
     await screen.findByRole('table');
     fireEvent.change(screen.getByLabelText('Desde'), { target: { value: '2026-10-01' } });
-    await waitFor(() => expect(api.getKardex).toHaveBeenLastCalledWith('5', { date_from: '2026-10-01' }));
+    await waitFor(() => expect(api.getKardex).toHaveBeenLastCalledWith('5', { date_from: '2026-10-01' }, 1));
     fireEvent.change(screen.getByLabelText('Hasta'), { target: { value: '2026-10-31' } });
-    await waitFor(() => expect(api.getKardex).toHaveBeenLastCalledWith('5', { date_from: '2026-10-01', date_to: '2026-10-31' }));
+    await waitFor(() => expect(api.getKardex).toHaveBeenLastCalledWith('5', { date_from: '2026-10-01', date_to: '2026-10-31' }, 1));
 
     const calls = api.getKardex.mock.calls.length;
     fireEvent.change(screen.getByLabelText('Hasta'), { target: { value: '2026-09-01' } });

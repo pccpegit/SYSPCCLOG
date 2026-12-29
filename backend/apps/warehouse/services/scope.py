@@ -20,7 +20,7 @@ stay equal to the ones of 0016 (``test_matches_the_warehouses_of_the_backfill``)
 import logging
 from decimal import Decimal
 
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import Q
 
 from apps.core.enums import WarehouseKindChoices, WarehouseOriginChoices
@@ -149,8 +149,58 @@ def central_outside_pool_q() -> Q:
 
 
 # ---------------------------------------------------------------------------
+# Rows of a set of warehouses (read scoping, SYSPCC-045)
+# ---------------------------------------------------------------------------
+
+def stock_rows_q(warehouses, prefix: str = '') -> Q:
+    """
+    Stock rows of ``warehouses``, including the rows without the foreign key that carry their
+    legacy key (written by pods of the previous release). ``prefix`` is the relation path to
+    ``InventoryStock``. An empty list matches nothing.
+    """
+    warehouses = list(warehouses)
+    query = Q(**{f'{prefix}warehouse__in': [w.pk for w in warehouses]})
+    for warehouse in warehouses:
+        if warehouse.kind == WarehouseKindChoices.CENTRAL:
+            query |= central_pool_q(prefix)
+        else:
+            key = {f'{prefix}{name}': value for name, value in legacy_stock_key(warehouse).items()}
+            query |= Q(**{f'{prefix}warehouse__isnull': True}, **key)
+    return query
+
+
+def document_rows_q(warehouses, prefix: str = '') -> Q:
+    """Same as :func:`stock_rows_q` for movements and vales (FK ``warehouse_obj``)."""
+    warehouses = list(warehouses)
+    query = Q(**{f'{prefix}warehouse_obj__in': [w.pk for w in warehouses]})
+    for warehouse in warehouses:
+        key = legacy_stock_key(warehouse)
+        legacy = {f'{prefix}warehouse_obj__isnull': True, f'{prefix}warehouse': key['warehouse_type']}
+        if key['warehouse_type'] == WarehouseOriginChoices.SITE:
+            legacy[f'{prefix}project_id'] = key['project_id']
+        query |= Q(**legacy)
+    return query
+
+
+# ---------------------------------------------------------------------------
 # Locking the stock rows of one warehouse
 # ---------------------------------------------------------------------------
+
+def lock_warehouse_shared(warehouse: Warehouse) -> bool:
+    """
+    Current ``is_active`` of ``warehouse``, holding a SHARE lock on its row until the transaction
+    ends: writers do not block each other, but a deactivation (``FOR NO KEY UPDATE``) waits for
+    them and they wait for it. Take it BEFORE any stock row. The ORM has no ``FOR SHARE``;
+    SQLite has no row locks.
+    """
+    sql = f'SELECT is_active FROM {Warehouse._meta.db_table} WHERE id = %s'
+    if connection.vendor == 'postgresql':
+        sql += ' FOR SHARE'
+    with connection.cursor() as cursor:
+        cursor.execute(sql, [warehouse.pk])
+        row = cursor.fetchone()
+    return bool(row and row[0])
+
 
 def lock_stock_rows(warehouse: Warehouse, inventory_ids) -> dict:
     """

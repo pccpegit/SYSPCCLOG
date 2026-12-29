@@ -63,6 +63,7 @@ from apps.rq.services.transition_roles import roles_for_action
 from apps.warehouse.permissions import CanReverseDelivery
 from apps.warehouse.services.dispatch_totals import net_dispatched_by_item
 from apps.warehouse.services.movements import (
+    as_warehouse,
     format_quantity,
     register_entry_batch,
     register_exit_batch,
@@ -251,7 +252,7 @@ def _write_documents(request, user, dispatched, *, group_notes, dispatch_notes, 
     # project_id=None: se descuenta del pool central. El destino queda en destination_*.
     group = register_exit_batch(
         items_data=items_data,
-        warehouse=WarehouseOriginChoices.CENTRAL,
+        warehouse=get_central_warehouse(),
         project_id=None,
         destination_type=destination_type,
         destination_detail=destination_detail,
@@ -805,7 +806,7 @@ def reverse_delivery(request_id, dispatch_id, user, *, reason: str, movement_dat
                     }
                     for number, m in enumerate(movements, start=1)
                 ],
-                warehouse=out_group.warehouse,
+                warehouse=out_group.warehouse_obj or as_warehouse(out_group.warehouse, out_group.project_id),
                 project_id=out_group.project_id,
                 source_type='RETURN',
                 supplier_name='',

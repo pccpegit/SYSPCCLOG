@@ -1,10 +1,11 @@
+import { useWarehouseErrors } from '../../context/useActiveWarehouse';
+import { warehouseName } from '../../utils/almacen';
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Printer } from 'lucide-react';
 import { getVoucher } from '../../api/almacen';
 import { ucFirst, formatDateLong } from '../../utils/format';
 import { formatISODate } from '../../utils/almacen';
-import { WAREHOUSE_LABELS_FULL as WAREHOUSE_LABELS } from '../../data/almacenConstants';
 import { btnPrimary } from '../../components/almacen/uiStyles';
 
 // El vale es un documento firmado: al imprimir SIEMPRE sale en negro sobre blanco,
@@ -70,6 +71,7 @@ function InfoLine({ label, value }) {
 export default function VoucherPrint() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const { describe } = useWarehouseErrors();
   const [voucher, setVoucher] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError]     = useState('');
@@ -77,9 +79,9 @@ export default function VoucherPrint() {
   useEffect(() => {
     getVoucher(id)
       .then((res) => setVoucher(res.data))
-      .catch(() => setError('No se pudo cargar el vale de egreso.'))
+      .catch((err) => setError(describe(err, 'No se pudo cargar el vale de egreso.', { onlyKnownCodes: true })))
       .finally(() => setLoading(false));
-  }, [id]);
+  }, [id, describe]);
 
   if (loading) {
     return (
@@ -139,7 +141,7 @@ export default function VoucherPrint() {
             {voucher?.internal_guide_number && <InfoLine label="N° de guía" value={voucher.internal_guide_number} />}
             <InfoLine label="N° de vale" value={voucher?.voucher_number || (voucher?.internal_guide_number ? '—' : 'Sin vale')} />
             <InfoLine label="Tipo de destino" value={DESTINATION_LABELS[voucher?.destination_type] ?? voucher?.destination_type} />
-            <InfoLine label="Almacén" value={WAREHOUSE_LABELS[voucher?.warehouse] ?? voucher?.warehouse} />
+            <InfoLine label="Almacén" value={warehouseName(voucher) || '\u2014'} />
             <InfoLine label="Destino" value={voucher?.destination_detail} />
             <InfoLine label="Solicitado por" value={voucher?.requested_by} />
             <InfoLine label="Registrado por" value={voucher?.registered_by_name ?? voucher?.registered_by} />

@@ -49,6 +49,8 @@ from django.db.models import (
 from django.db.models.functions import Coalesce
 
 from apps.warehouse.models import Inventory, InventoryMovement, InventoryStock
+from apps.warehouse.services import locations
+from apps.warehouse.services.scope import document_rows_q, stock_rows_q
 
 _DEC = DecimalField(max_digits=18, decimal_places=3)
 _ZERO = Decimal('0')
@@ -105,8 +107,17 @@ def _movement_sum(q: Q):
     return Coalesce(Subquery(sub, output_field=_DEC), Value(_ZERO, output_field=_DEC))
 
 
-def _warehouse_q(warehouse: str | None) -> Q:
-    return Q(warehouse=warehouse) if warehouse else Q()
+def _warehouse_q(warehouses) -> Q:
+    """
+    Movements of the reader's scope: ``None`` = all, otherwise the list of ``Warehouse``
+    (an empty list matches nothing, SYSPCC-045).
+    """
+    return Q() if warehouses is None else document_rows_q(warehouses)
+
+
+def _stock_q(warehouses) -> Q:
+    """Stock rows matching :func:`_warehouse_q`."""
+    return Q() if warehouses is None else stock_rows_q(warehouses)
 
 
 def annotate_movement_summary(
@@ -114,7 +125,7 @@ def annotate_movement_summary(
     *,
     date_from: date | None = None,
     date_to: date | None = None,
-    warehouse: str | None = None,
+    warehouse=None,
 ):
     """
     Annotate an ``Inventory`` queryset with ``initial_stock``, ``entries``,
@@ -140,9 +151,7 @@ def annotate_movement_summary(
         entries = _movement_sum(scope & IN_Q & ~INITIAL_Q)
         exits = _movement_sum(scope & OUT_Q)
 
-    stock_sub = InventoryStock.objects.filter(inventory_id=OuterRef('pk'))
-    if warehouse:
-        stock_sub = stock_sub.filter(warehouse_type=warehouse)
+    stock_sub = InventoryStock.objects.filter(_stock_q(warehouse), inventory_id=OuterRef('pk'))
     stock_sub = stock_sub.order_by().values('inventory_id').annotate(total=Sum('quantity')).values('total')
 
     return qs.annotate(
@@ -162,7 +171,7 @@ def movement_summary_qs(
     *,
     date_from: date | None = None,
     date_to: date | None = None,
-    warehouse: str | None = None,
+    warehouse=None,
     only_with_movement: bool = False,
     only_zero_stock: bool = False,
     ordering: str | None = None,
@@ -223,17 +232,15 @@ def untracked_totals(qs, *, date_from: date | None, date_to: date | None) -> dic
     return {'items': agg['items'] or 0, 'units': float(agg['units'] or 0)}
 
 
-def count_undated_movements(inventory_ids_qs, warehouse: str | None = None) -> int:
+def count_undated_movements(inventory_ids_qs, warehouse=None) -> int:
     """Movements without ``movement_date`` for the given items (left out of date-filtered views)."""
     qs = InventoryMovement.objects.filter(
-        movement_date__isnull=True, inventory_id__in=inventory_ids_qs
+        _warehouse_q(warehouse), movement_date__isnull=True, inventory_id__in=inventory_ids_qs
     )
-    if warehouse:
-        qs = qs.filter(warehouse=warehouse)
     return qs.count()
 
 
-def summary_row(item, *, with_untracked: bool = False) -> dict:
+def summary_row(item, *, with_untracked: bool = False, with_location: bool = True) -> dict:
     """
     Serializable dict for one annotated inventory row.
 
@@ -256,9 +263,9 @@ def summary_row(item, *, with_untracked: bool = False) -> dict:
         'closing_stock': float(item.closing_stock),
         'current_stock': float(item.current_stock),
         'untracked_stock': untracked,
-        'location': item.location_display,
-        'location_status': item.location_status,
-        'floor': item.floor,
+        'location': item.location_display if with_location else '',
+        'location_status': item.location_status if with_location else locations.NONE,
+        'floor': item.floor if with_location else None,
         'observation': item.observation,
         'project_code': item.project.code if item.project_id else '',
         'project_name': item.project.name if item.project_id else '',
@@ -271,7 +278,7 @@ def item_kardex(
     date_from: date | None = None,
     date_to: date | None = None,
     movement_type: str | None = None,
-    warehouse: str | None = None,
+    warehouse=None,
 ) -> dict:
     """
     Kardex of one item: ``opening_stock`` and the movements ordered by
@@ -279,9 +286,7 @@ def item_kardex(
     ``balance_after``. The balance is always computed over the full set of
     movements in scope; ``movement_type`` only filters what is shown.
     """
-    base = InventoryMovement.objects.filter(inventory=item)
-    if warehouse:
-        base = base.filter(warehouse=warehouse)
+    base = InventoryMovement.objects.filter(_warehouse_q(warehouse), inventory=item)
 
     opening = _ZERO
     if date_from:
@@ -296,7 +301,7 @@ def item_kardex(
 
     ordered = (
         base.select_related('inventory', 'registered_by', 'requested_by', 'authorized_by', 'project',
-                            'destination_personal', 'group')
+                            'destination_personal', 'group', 'warehouse_obj')
         .order_by(F('movement_date').asc(nulls_last=True), 'pk')
     )
 

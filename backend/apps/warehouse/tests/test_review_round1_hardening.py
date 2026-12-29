@@ -17,7 +17,7 @@ from apps.core.enums import RoleChoices
 from apps.warehouse.models import Inventory, InventoryMovement, InventoryStock, MovementGroup
 from apps.warehouse.services import movements as svc
 
-from .conftest import client_for, make_user
+from .conftest import client_for, grant_logistics, make_user
 from .import_workbooks import WORKER_A, standard_workbook
 from .qa_support import (  # noqa: F401 (import_throttle_isolated is a fixture)
     INVENTORY, MOVEMENTS, confirm, import_throttle_isolated, snapshot_database, tolerant_client, upload,
@@ -283,10 +283,13 @@ def test_the_duplicate_vale_check_ignores_case_and_surrounding_spaces(client, it
     assert allowed.status_code == 201
 
 
-def test_a_vale_is_unique_per_warehouse_and_only_among_exits(client, item):
+def test_a_vale_is_unique_per_warehouse_and_only_among_exits(client, item, central_warehouse, make_stores):
+    make_stores()
+    grant_logistics(central_warehouse)
     InventoryStock.objects.create(inventory=item, warehouse_type='SITE', quantity=5)
     assert client.post(MOVEMENTS + 'batch-exit/', batch_exit_payload(item, voucher_number='S-1'), format='json').status_code == 201
-    other_warehouse = batch_exit_payload(item, voucher_number='s-1', warehouse='SITE')
+    other_warehouse = batch_exit_payload(item, voucher_number='s-1', warehouse='SITE') | {
+        'destination_type': 'PROJECT'}
     assert client.post(MOVEMENTS + 'batch-exit/', other_warehouse, format='json').status_code == 201
 
 
@@ -351,8 +354,12 @@ class TestImportDetailNames:
         body = tolerant_client(user).get(f"/api/v1/warehouse/imports/{preview['id']}/").json()
         assert WORKER_A in {d['display'] for d in body['unmatched_destinations']}
 
+    def test_a_site_keeper_does_not_see_the_imports_of_the_central(self, preview):
+        client = tolerant_client(make_user('idn_site', RoleChoices.SITE_WAREHOUSE))
+        assert client.get(f"/api/v1/warehouse/imports/{preview['id']}/").status_code == 404
+
     @pytest.mark.parametrize('role', [
-        RoleChoices.SITE_WAREHOUSE, RoleChoices.LOGISTICS_COORDINATOR, RoleChoices.LOGISTICS_SUPERVISOR,
+        RoleChoices.LOGISTICS_COORDINATOR, RoleChoices.LOGISTICS_SUPERVISOR,
     ])
     def test_the_other_warehouse_roles_read_the_import_without_names(self, preview, role):
         user = make_user(f'idn_{role.lower()}', role)

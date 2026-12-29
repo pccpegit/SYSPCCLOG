@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   describeExitError,
-  addDaysISO, availableStock, checkLocationCode, compact, countErrors, formatISODate, isIntegerUnit, localISODate,
+  addDaysISO, scopeStock, checkLocationCode, compact, countErrors, formatISODate, isIntegerUnit, localISODate,
   isLocationPrefix, locationInfo, splitLocation, stockShortageMessage, stockStatus, validateMovementDate, validateQuantity,
 } from './almacen';
 
@@ -81,18 +81,10 @@ describe('stock', () => {
     expect(stockStatus(1, 0)).toBe('ok');
   });
 
-  it('disponible = pool del almacén sin proyecto', () => {
-    const item = {
-      total_stock: 99,
-      stocks: [
-        { warehouse_type: 'CENTRAL', project_id: null, department_id: null, quantity: 4 },
-        { warehouse_type: 'CENTRAL', project_id: 7, department_id: null, quantity: 50 },
-        { warehouse_type: 'SITE', project_id: null, department_id: null, quantity: 9 },
-      ],
-    };
-    expect(availableStock(item, 'CENTRAL')).toBe(4);
-    expect(availableStock(item, 'SITE')).toBe(9);
-    expect(availableStock({ total_stock: 8 }, 'CENTRAL')).toBe(8);
+  it('disponible = scope_stock del servidor (nunca el total global)', () => {
+    expect(scopeStock({ scope_stock: '4.000', total_stock: 13 })).toBe(4);
+    expect(scopeStock({ total_stock: 8 })).toBe(0);
+    expect(scopeStock(null)).toBe(0);
   });
 });
 

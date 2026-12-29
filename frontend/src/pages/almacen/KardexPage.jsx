@@ -11,6 +11,8 @@ import { MOVEMENT_CONFIG, ITEM_TYPE_LABELS } from '../../data/almacenConstants';
 import { ASSIGN_LOCATION_ROLES, LOCATION_CENTRAL_TEXT } from '../../data/almacenRoles';
 import { formatISODate, formatQty, hasAnyRole, warehouseName } from '../../utils/almacen';
 import ItemFormModal from '../../components/almacen/ItemFormModal';
+import MovementTransferNote from '../../components/almacen/transfers/MovementTransferNote';
+import { movementTransfer } from '../../utils/transfers';
 import { LocationChip, SiteLocationChip, VoucherCell } from '../../components/almacen/chips';
 import {
   Banner, Card, Chip, EmptyBlock, ErrorBlock, LoadingBlock,
@@ -253,6 +255,7 @@ export default function KardexPage() {
                     {movements.map((mov) => {
                       const cfg = MOVEMENT_CONFIG[mov.movement_type] ?? MOVEMENT_CONFIG.ENTRY;
                       const Icon = cfg.icon;
+                      const transfer = movementTransfer(mov);
                       const origin = mov.movement_type === 'EXIT'
                         ? (mov.destination_personal_name || mov.destination_detail)
                         : (mov.supplier_name || mov.internal_transfer);
@@ -270,8 +273,9 @@ export default function KardexPage() {
                           <td className="px-4 py-3 font-mono text-xs text-gray-500 whitespace-nowrap">{mov.movement_number}</td>
                           <td className="px-4 py-3">
                             <span className={`inline-flex items-center gap-1.5 text-xs font-semibold ${cfg.text}`}>
-                              <Icon size={13} className={cfg.iconColor} aria-hidden="true" /> {cfg.label}
+                              <Icon size={13} className={cfg.iconColor} aria-hidden="true" /> {transfer?.label ?? cfg.label}
                             </span>
+                            {transfer && <MovementTransferNote transfer={transfer} />}
                           </td>
                           {isAll && <td className="px-4 py-3 text-xs text-gray-600 whitespace-nowrap">{warehouseName(mov) || '—'}</td>}
                           <td className={`px-4 py-3 text-right font-bold tabular-nums ${mov.delta < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'}`}>

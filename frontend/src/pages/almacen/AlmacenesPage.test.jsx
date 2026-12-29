@@ -168,13 +168,17 @@ describe('AlmacenesPage — edición', () => {
     await waitFor(() => expect(reload).toHaveBeenCalled());
   });
 
-  it.each(['WAREHOUSE_HAS_STOCK', 'WAREHOUSE_PROTECTED'])('%s se explica en español', async (code) => {
-    api.updateWarehouse.mockRejectedValue(apiError(code));
+  it.each([
+    ['WAREHOUSE_HAS_STOCK', '', WAREHOUSE_ERROR_MESSAGES.WAREHOUSE_HAS_STOCK],
+    ['WAREHOUSE_HAS_STOCK', 'Todavía tiene stock; envíelo desde «Traslados».', 'envíelo desde «Traslados»'],
+    ['WAREHOUSE_PROTECTED', 'x', WAREHOUSE_ERROR_MESSAGES.WAREHOUSE_PROTECTED],
+  ])('%s se explica en español (detalle «%s»)', async (code, detail, expected) => {
+    api.updateWarehouse.mockRejectedValue({ response: { status: 409, data: { code, detail } } });
     const user = view();
     await table();
     await user.click(screen.getByRole('button', { name: `Desactivar ${OBRA_A.name}` }));
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Desactivar' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent(WAREHOUSE_ERROR_MESSAGES[code]);
+    expect(await screen.findByRole('alert')).toHaveTextContent(expected);
   });
 
   it('un 404 del almacén recarga el alcance', async () => {

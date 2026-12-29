@@ -67,7 +67,10 @@ class WarehouseRequired(APIException):
 
 class WarehouseInactive(APIException):
     status_code = status.HTTP_400_BAD_REQUEST
-    default_detail = 'El almacén está desactivado: no admite movimientos.'
+    default_detail = (
+        'El almacén está desactivado: no admite movimientos. Logística puede reactivarlo en '
+        '«Almacenes».'
+    )
     default_code = 'WAREHOUSE_INACTIVE'
 
 
@@ -75,6 +78,15 @@ class FloorTransferCentralOnly(APIException):
     status_code = status.HTTP_400_BAD_REQUEST
     default_detail = 'La transferencia interna (entre pisos) solo existe en el Almacén Central.'
     default_code = 'FLOOR_TRANSFER_CENTRAL_ONLY'
+
+
+class UseTransferEndpoint(APIException):
+    status_code = status.HTTP_400_BAD_REQUEST
+    default_detail = (
+        'Para enviar material a otro almacén registre un traslado (menú «Traslados»), '
+        'no una salida.'
+    )
+    default_code = 'USE_TRANSFER_ENDPOINT'
 
 
 class CentralOnly(APIException):

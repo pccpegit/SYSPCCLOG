@@ -21,13 +21,18 @@ from django.db.models.functions import Length
 from django.utils import timezone
 
 from apps.core.models import User
-from apps.core.enums import WarehouseKindChoices, WarehouseOriginChoices
+from apps.core.enums import (
+    MovementDestinationChoices,
+    WarehouseKindChoices,
+    WarehouseOriginChoices,
+)
 from apps.warehouse.models import Inventory, InventoryStock, InventoryMovement, MovementGroup, Warehouse
 from apps.warehouse.models.inventory import MAX_STOCK_QUANTITY
 from apps.warehouse.services.guides import next_guide_number
 from apps.warehouse.services.site_locations import require_site_warehouse
 from apps.warehouse.services.access import (
     FloorTransferCentralOnly,
+    UseTransferEndpoint,
     WarehouseInactive,
     WarehouseNotFound,
     ensure_can_operate,
@@ -307,6 +312,7 @@ def register_entry_batch(
     internal_transfer: str = '',
     destination_personal_id=None,
     import_batch_id=None,
+    from_transfer: bool = False,
 ):
     """
     Register multiple inventory entries as a single vale (MovementGroup).
@@ -336,6 +342,13 @@ def register_entry_batch(
     }
 
     warehouse_obj, warehouse, project_id = _prepare_write(registered_by, warehouse, project_id)
+    # SYSPCC-047: outside the Central, what comes from another warehouse is received in its
+    # transfer. In the Central this source is still the internal transfer between floors.
+    if source_type == 'TRANSFER_IN' and warehouse_obj.kind != WarehouseKindChoices.CENTRAL and not from_transfer:
+        raise UseTransferEndpoint(
+            'Lo que llega de otro almacén se recibe en el traslado («Traslados» › «Por recibir»), '
+            'no como ingreso.'
+        )
     if any(d.get('location') for d in items_data):
         require_site_warehouse(warehouse_obj)
 
@@ -430,6 +443,7 @@ def register_exit_batch(
     destination_personal_id=None,
     import_batch_id=None,
     reject_recent_duplicate: bool = False,
+    from_transfer: bool = False,
 ):
     """
     Register multiple inventory exits as a single vale (MovementGroup).
@@ -458,6 +472,9 @@ def register_exit_batch(
     (last EXIT number). Taking the counter first serializes the exits, which also makes the EXIT vale
     number race-free.
     """
+    # SYSPCC-047: an exit towards another warehouse only exists as part of a transfer.
+    if destination_type == MovementDestinationChoices.WAREHOUSE and not from_transfer:
+        raise UseTransferEndpoint()
     warehouse_obj, warehouse, project_id = _prepare_write(registered_by, warehouse, project_id)
     # Fase 2 layout: moving material between floors only exists in the Central.
     if destination_type == 'TRANSFER_OUT' and warehouse_obj.kind != WarehouseKindChoices.CENTRAL:

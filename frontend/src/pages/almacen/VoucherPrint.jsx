@@ -41,7 +41,7 @@ const PRINT_STYLES = `
 
 const DESTINATION_LABELS = {
   PROJECT: 'Proyecto', DEPARTMENT: 'Área / Departamento', EMPLOYEE: 'Colaborador',
-  TRANSFER_OUT: 'Transferencia interna', ADJUSTMENT: 'Ajuste',
+  TRANSFER_OUT: 'Transferencia interna', ADJUSTMENT: 'Ajuste', WAREHOUSE: 'Almacén',
 };
 
 
@@ -131,7 +131,9 @@ export default function VoucherPrint() {
               </p>
             </div>
             <div className="text-right shrink-0">
-              <p className="text-sm font-bold text-gray-600 uppercase tracking-[0.15em]">Vale de Egreso</p>
+              <p className="text-sm font-bold text-gray-600 uppercase tracking-[0.15em]">
+                {voucher?.destination_type === 'WAREHOUSE' ? 'Guía de traslado' : 'Vale de Egreso'}
+              </p>
               <p className="text-2xl font-black text-emerald-700 dark:text-emerald-300 mt-1 tabular-nums">#{voucher?.movement_number ?? voucher?.id}</p>
             </div>
           </div>
@@ -198,7 +200,10 @@ export default function VoucherPrint() {
 
           {/* Signatures */}
           <div className="grid grid-cols-3 gap-8 pt-10 mt-4 border-t border-gray-200">
-            {['Entregó', 'Recibió', 'Autorizó'].map((label) => (
+            {(voucher?.destination_type === 'WAREHOUSE'
+              ? ['Entregado por', 'Transportado por', 'Recibido por']
+              : ['Entregó', 'Recibió', 'Autorizó']
+            ).map((label) => (
               <div key={label} className="flex flex-col items-center gap-2">
                 <div className="w-full border-b-2 border-gray-400 h-12" />
                 <p className="text-xs font-bold text-gray-600 uppercase tracking-wider">{label}</p>

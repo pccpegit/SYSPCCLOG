@@ -15,6 +15,7 @@ import { RegisteringIn, RequireOperableWarehouse } from '../../components/almace
 import { REGISTERING_IN_ID } from '../../components/almacen/registeringIn';
 import { Banner, Card, ErrorBlock, Field, FocusHeading, LoadingBlock, PageHeader } from '../../components/almacen/ui';
 import { TOUCH_TEXT, btnPrimary, btnSecondary, inputCls } from '../../components/almacen/uiStyles';
+import { useTransferSummary } from '../../context/transferSummary';
 import { ENTRY_SOURCES, FLOOR_OPTIONS, SITE_LOCATION_MAX } from '../../data/almacenConstants';
 import {
   compact, countErrors, formatQty, floorLabel, localISODate, nextLineId, scopeStock, validateMovementDate, validateQuantity,
@@ -65,6 +66,7 @@ export default function EntradaPage() {
 function EntradaForm() {
   const { showToast } = useToast();
   const { activeId, isCentral, scopeName } = useActiveWarehouse();
+  const incoming = Number(useTransferSummary().summary?.incoming_in_transit) || 0;
   const { describe, describeDownload, check } = useWarehouseErrors();
   const [searchParams] = useSearchParams();
   const preselected = searchParams.get('item') ?? '';
@@ -284,6 +286,14 @@ function EntradaForm() {
       <PageHeader title="Ingreso de material" subtitle="Registre lo recibido en el almacén (recepción, control y almacenamiento)." icon={ArrowDownToLine} />
 
       <form ref={formRef} onSubmit={(e) => { e.preventDefault(); submit(false); }} noValidate className="space-y-5">
+        {incoming > 0 && (
+          <Banner tone="amber">
+            {incoming === 1 ? 'Hay 1 traslado' : `Hay ${incoming} traslados`} por recibir en este almacén. Ese material se
+            confirma en Traslados, no en este formulario.{' '}
+            <Link to="/almacen/traslados?tab=por-recibir" className="font-semibold underline">Ver por recibir</Link>
+          </Banner>
+        )}
+
         <RegisteringIn />
 
         <Card className="p-5 sm:p-7 space-y-5">
@@ -298,9 +308,13 @@ function EntradaForm() {
 
           <div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-              <Field label="Origen" required>
+              <Field
+                label="Origen"
+                required
+                hint="El material que llega de otro almacén no se registra aquí: recíbalo en Traslados → Por recibir."
+              >
                 <select value={effectiveSource} disabled={header.internal} onChange={setH('source_type')} className={inputCls()}>
-                  {ENTRY_SOURCES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+                  {ENTRY_SOURCES.filter((s) => isCentral || s.value !== 'TRANSFER_IN').map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
                 </select>
               </Field>
               <Field label="Proveedor">

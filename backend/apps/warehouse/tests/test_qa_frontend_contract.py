@@ -142,7 +142,10 @@ def test_the_movement_summary_has_the_columns_and_meta_the_screen_reads(world):
     body = world['client'].get(API + 'inventory/movement-summary/').json()
     assert {'count', 'results', 'meta'} <= set(body)
     assert {'date_from', 'date_to', 'undated_movements', 'totals', 'untracked_stock'} <= set(body['meta'])
-    assert {'initial', 'entries', 'exits', 'closing', 'current'} == set(body['meta']['totals'])
+    assert {
+        'initial', 'entries', 'exits', 'closing', 'current',
+        'transfers_sent', 'transfers_received', 'transfers_returned',      # SYSPCC-047
+    } == set(body['meta']['totals'])
     assert {'inventory_id', 'product_code', 'description', 'unit', 'initial_stock', 'entries', 'exits',
             'closing_stock', 'current_stock', 'untracked_stock', 'location', 'location_status', 'floor',
             'observation', 'project_name'} <= set(body['results'][0])

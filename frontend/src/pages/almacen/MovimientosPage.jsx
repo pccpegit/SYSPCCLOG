@@ -9,6 +9,8 @@ import useFilterAnnouncer from '../../hooks/useFilterAnnouncer';
 import { MOVEMENT_CONFIG } from '../../data/almacenConstants';
 import { formatISODate, formatQty, warehouseName } from '../../utils/almacen';
 import { VoucherCell } from '../../components/almacen/chips';
+import MovementTransferNote from '../../components/almacen/transfers/MovementTransferNote';
+import { movementTransfer } from '../../utils/transfers';
 import { Card, Chip, EmptyBlock, ErrorBlock, LoadingBlock, PageHeader, Pagination } from '../../components/almacen/ui';
 import { btnSecondary, inputCls, thCls } from '../../components/almacen/uiStyles';
 
@@ -30,13 +32,13 @@ const pillCls = (active) => `inline-flex items-center gap-1.5 min-h-9 px-3 py-2 
     : 'font-semibold bg-gray-50 border-gray-200 text-gray-600 hover:bg-gray-100'
 }`;
 
-function MovTypeBadge({ type }) {
+function MovTypeBadge({ type, label }) {
   const cfg = MOVEMENT_CONFIG[type] ?? { label: type, bg: 'bg-gray-50', text: 'text-gray-600', ring: 'ring-gray-100' };
   const Icon = cfg.icon;
   return (
     <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold ${cfg.bg} ${cfg.text} ring-1 ${cfg.ring}`}>
       {Icon && <Icon size={12} aria-hidden="true" />}
-      {cfg.label}
+      {label ?? cfg.label}
     </span>
   );
 }
@@ -69,7 +71,9 @@ export default function MovimientosPage() {
 
   const filterParams = useCallback(() => {
     const params = {};
-    if (movType) params.movement_type = movType;
+    // «Traslados» no es un tipo de movimiento: son los egresos e ingresos ligados a un traslado.
+    if (movType === 'TRANSFER') params.transfers = 'true';
+    else if (movType) params.movement_type = movType;
     if (search) params.search = search;
     if (dateFrom) params.date_from = dateFrom;
     if (dateTo) params.date_to = dateTo;
@@ -269,6 +273,7 @@ export default function MovimientosPage() {
               </thead>
               <tbody className="divide-y divide-gray-100">
                 {state.rows.map((mov) => {
+                  const transfer = movementTransfer(mov);
                   const counterparty = mov.movement_type === 'EXIT'
                     ? (mov.destination_personal_name || mov.destination_detail)
                     : (mov.supplier_name || mov.internal_transfer);
@@ -280,7 +285,10 @@ export default function MovimientosPage() {
                           : <Chip tone="amber">Fecha no registrada</Chip>}
                       </td>
                       <td className="px-4 py-3 font-mono text-xs text-gray-500 whitespace-nowrap">{mov.movement_number ?? mov.id}</td>
-                      <td className="px-4 py-3"><MovTypeBadge type={mov.movement_type} /></td>
+                      <td className="px-4 py-3">
+                        <MovTypeBadge type={mov.movement_type} label={transfer?.label} />
+                        {transfer && <MovementTransferNote transfer={transfer} />}
+                      </td>
                       <td className="px-4 py-3 font-mono text-xs text-gray-500 hidden md:table-cell whitespace-nowrap">{mov.inventory_code ?? '—'}</td>
                       <td className="px-4 py-3 text-gray-800 font-medium leading-snug min-w-[14rem]">
                         {/* Sin truncar: la talla («T: L») va al final y distingue ítems casi idénticos. */}

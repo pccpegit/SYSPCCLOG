@@ -41,7 +41,7 @@ export const MOVEMENT_CONFIG = {
 export const ENTRY_SOURCES = [
   { value: 'PURCHASE',     label: 'Compra' },
   { value: 'RETURN',       label: 'Devolución' },
-  { value: 'TRANSFER_IN',  label: 'Transferencia entrante' },
+  { value: 'TRANSFER_IN',  label: 'Transferencia interna (entre pisos)' },
   { value: 'INITIAL_LOAD', label: 'Carga inicial' },
   { value: 'ADJUSTMENT',   label: 'Ajuste' },
 ];

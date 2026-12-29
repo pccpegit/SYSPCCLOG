@@ -801,6 +801,53 @@ Vuelve a la imagen anterior. No hay migraciones que revertir. Los almacenes crea
 
 No añade pasos de despliegue: sin migraciones ni variables de entorno nuevas, y las carpetas de OneDrive de los almacenes distintos del Central (`Documentos/SYSPCC-Almacen/Almacenes/<código>/`) no hay que crearlas a mano. Si sale en la misma release que las etapas 1 o 2, se hacen sus pasos (arriba).
 
+### Multi-almacén, etapas 4 y 5: traslados (SYSPCC-047)
+
+Aplica a la primera release que lleve SYSPCC-047 a `main`. Si la release incluye también las etapas 1 o 2, haz sus pasos (arriba). No hay variables de entorno ni dependencias nuevas.
+
+#### 1. Durante: predeploy
+
+El job `migrate` aplica `warehouse.0017`, que solo crea las tablas `warehouse_transfers` y `warehouse_transfer_items` con sus índices y restricciones (los cambios de opciones de columnas existentes no ejecutan SQL). La versión anterior sigue funcionando mientras se cambian los contenedores, pero no conoce los traslados: **no registres traslados hasta que el despliegue esté en `ACTIVE`** y pide a los usuarios del almacén que recarguen la página (F5).
+
+#### 2. Después: qué revisar
+
+Crea el almacén de cada proyecto si aún no existe (etapa 2) y comprueba que en `/almacen/traslados` los destinos sean los esperados. Pasados los primeros días de uso, con la sesión `psql` de solo lectura del paso 1 de la etapa 1 (incluye abrir y retirar el acceso al cluster):
+
+```sql
+-- A. Traslados en tránsito (material que no está en ningún almacén), el más antiguo primero
+SELECT 'TR-' || EXTRACT(YEAR FROM t.created_at AT TIME ZONE 'America/Lima')::int || '-' || lpad(t.id::text, 6, '0') AS traslado,
+       o.name AS origen, d.name AS destino, t.created_at, SUM(i.quantity_sent) AS unidades
+FROM warehouse_transfers t
+JOIN warehouses o ON o.id = t.origin_id
+JOIN warehouses d ON d.id = t.destination_id
+JOIN warehouse_transfer_items i ON i.transfer_id = t.id
+WHERE t.status = 'IN_TRANSIT'
+GROUP BY t.id, o.name, d.name ORDER BY t.created_at;
+
+-- B. Diferencias sin conciliar
+SELECT 'TR-' || EXTRACT(YEAR FROM t.created_at AT TIME ZONE 'America/Lima')::int || '-' || lpad(t.id::text, 6, '0') AS traslado,
+       o.name AS origen, d.name AS destino, t.reception_date,
+       SUM(i.quantity_sent - i.quantity_received) AS unidades_faltantes
+FROM warehouse_transfers t
+JOIN warehouses o ON o.id = t.origin_id
+JOIN warehouses d ON d.id = t.destination_id
+JOIN warehouse_transfer_items i ON i.transfer_id = t.id
+WHERE t.status = 'RECEIVED_WITH_DIFFERENCE' AND t.resolution = ''
+GROUP BY t.id, o.name, d.name ORDER BY t.reception_date;
+```
+
+Un traslado que lleva días en A o B hay que cerrarlo en la aplicación (recibir, anular o conciliar), nunca editando la base. Para conciliar hace falta un Jefe o Supervisor Logístico que no haya enviado ni recibido el traslado: comprueba que haya al menos dos personas activas con esos roles.
+
+#### 3. Stock del almacén de obra histórico
+
+Con los traslados, Logística puede repartir el stock del almacén histórico (`SITE`) entre **varias** obras: en «Traslados» › «Enviar», con el almacén histórico como origen, un traslado por obra, y cada obra confirma su recepción. Deja guía y registro de quién envió y recibió. Es la alternativa a `assign_legacy_site_warehouse` (paso 3 de la etapa 2), que pasa todo a un solo proyecto y se niega mientras el histórico tenga traslados en tránsito o por conciliar.
+
+#### 4. Rollback
+
+**Solo de imagen** (imagen anterior). **Nunca reviertas a `0016` (`migrate warehouse 0016`) si ya se crearon traslados:** se borran sus tablas y el material en tránsito queda descontado del origen sin registro de a dónde iba.
+
+Con la imagen anterior, los traslados no se ven ni se pueden recibir o anular hasta volver a desplegar la versión nueva; el stock ya movido se conserva. Antes del rollback, si se puede, cierra los traslados en tránsito (consulta A). La versión anterior tampoco impide desactivar un almacén con traslados en tránsito: no desactives almacenes mientras tanto.
+
 ---
 
 ## Variantes y cambios de nivel

@@ -243,10 +243,10 @@ class TestPdfWording:
         assert 'N° de factura' in text and 'Proveedor Inventado' in text
         assert 'Guía de remisión' not in text and 'OC / PO' not in text
 
-    def test_the_internal_transfer_source_is_called_transferencia_entrante(self, epp_item, central_warehouse):
+    def test_the_internal_transfer_source_is_named_as_between_floors(self, epp_item, central_warehouse):
         group = _entry(epp_item, 1, central_warehouse, date(2026, 10, 5), source_type='TRANSFER_IN')
         text = _pdf_text(generate_group_pdf(MovementGroup.objects.get(pk=group.pk)))
-        assert 'Transferencia entrante' in text and 'Traslado' not in text
+        assert 'Transferencia interna (entre pisos)' in text and 'Traslado' not in text
 
     def test_the_single_movement_pdf_follows_the_same_wording(self, epp_item, central_warehouse):
         movement = svc.register_entry(

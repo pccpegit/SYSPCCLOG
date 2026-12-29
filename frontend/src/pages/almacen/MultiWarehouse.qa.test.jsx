@@ -62,12 +62,12 @@ describe('Resumen en un almacén de obra', () => {
 
   it('el error de la descarga llega como Blob: se explica en español y recarga el alcance', async () => {
     const reload = vi.fn();
-    const data = new Blob([JSON.stringify({ code: 'WAREHOUSE_NOT_FOUND', detail: 'x' })], { type: 'application/json' });
+    const data = new Blob([JSON.stringify({ code: 'WAREHOUSE_NOT_FOUND', detail: 'El almacén indicado no existe.' })], { type: 'application/json' });
     api.exportMovementSummary.mockRejectedValue({ response: { status: 404, data } });
     view({ reload });
     await screen.findByRole('table');
     await userEvent.setup().click(screen.getByRole('button', { name: /exportar a excel/i }));
-    expect(await screen.findByText('Ese almacén ya no existe. Elija otro en la parte superior.')).toBeInTheDocument();
+    expect(await screen.findByText('El almacén indicado no existe.')).toBeInTheDocument();
     expect(reload).toHaveBeenCalled();
   });
 });

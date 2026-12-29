@@ -7,6 +7,8 @@ from django.contrib import admin
 from apps.core.enums import WarehouseKindChoices, WarehouseOriginChoices
 from apps.warehouse.models import (
     Warehouse,
+    WarehouseTransfer,
+    WarehouseTransferItem,
     Inventory,
     InventoryStock,
     InventoryMovement,
@@ -199,3 +201,32 @@ class InventoryMovementAdmin(admin.ModelAdmin):
         if obj.warehouse_obj_id is None:
             obj.warehouse_obj = resolve_legacy_warehouse(obj.warehouse, obj.project_id)
         super().save_model(request, obj, form, change)
+
+
+# SYSPCC-047: transfers are read only here. Their state and stock only change through the API.
+class _ReadOnly:
+    def has_add_permission(self, request, obj=None):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+class WarehouseTransferItemInline(_ReadOnly, admin.TabularInline):
+    model = WarehouseTransferItem
+    extra = 0
+
+
+@admin.register(WarehouseTransfer)
+class WarehouseTransferAdmin(_ReadOnly, admin.ModelAdmin):
+    inlines = [WarehouseTransferItemInline]
+    list_display = ['number', 'origin', 'destination', 'status', 'resolution', 'created_at']
+    list_filter = ['status', 'origin', 'destination']
+    list_select_related = ['origin', 'destination']
+
+    @admin.display(description='N° de traslado', ordering='pk')
+    def number(self, obj):
+        return obj.transfer_number

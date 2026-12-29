@@ -24,6 +24,7 @@ from apps.core.enums import WarehouseKindChoices, WarehouseOriginChoices
 from apps.core.utils.excel import sanitize_excel_value, truncate_for_export
 from apps.warehouse.services import kardex
 from apps.warehouse.services import site_locations
+from apps.warehouse.services import transfer_links
 from apps.warehouse.services.warehouse_labels import scope_label, warehouse_name, warehouse_of
 
 SUMMARY_SHEET = 'RESUMEN DE MOVIMIENTO'
@@ -48,6 +49,12 @@ EXITS_HEADERS = [
 XLSX_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 DATE_FORMAT = 'dd/mm/yyyy'
 
+TRANSFER_COLUMNS = (
+    ('TRASLADOS ENVIADOS (EN EGRESOS)', 'transfers_sent'),
+    ('TRASLADOS RECIBIDOS (EN INGRESOS)', 'transfers_received'),
+    ('DEVUELTO DE TRASLADOS (EN INGRESOS)', 'transfers_returned'),
+)
+
 # One wording for every truncated warehouse export (first row of the sheet, before the header).
 TRUNCATED_EXPORT_WARNING = (
     'ADVERTENCIA: la exportación se truncó. Aplique filtros adicionales para ver el resto.'
@@ -69,21 +76,31 @@ def _start_sheet(ws, headers, truncated: bool):
     ws.freeze_panes = f'A{header_row + 1}'  # a string: ws.cell() would create a blank row
 
 
-def _movement_note(mv) -> str:
-    if mv.notes:
-        return mv.notes
-    return mv.group.notes if mv.group_id and mv.group else ''
+def _movement_note(mv, link=None) -> str:
+    note = mv.notes or (mv.group.notes if mv.group_id and mv.group else '')
+    if link is None:
+        return note
+    # A transfer between warehouses is named first: it is neither a purchase nor consumption.
+    return f'{link.describe()}. {note}' if note else link.describe()
 
 
 def build_summary_sheet(
     ws, items, *, truncated: bool = False, with_location: bool = True, warehouses=None,
+    date_from=None, date_to=None,
 ):
     """``warehouses`` is the read scope the figures add up (``None``: everything)."""
     ws.title = SUMMARY_SHEET
-    _start_sheet(ws, SUMMARY_HEADERS, truncated)
+    rows = kardex.summary_rows(
+        items, warehouses=warehouses, with_location=with_location,
+        date_from=date_from, date_to=date_to,
+    )
+    # Transfers are inside INGRESOS / EGRESOS: when there are any, extra columns say how much.
+    extra = [
+        (header, key) for header, key in TRANSFER_COLUMNS if any(row[key] for row in rows)
+    ]
+    _start_sheet(ws, SUMMARY_HEADERS + [header for header, _key in extra], truncated)
     label = scope_label(warehouses)
     source = site_locations.location_source(warehouses)
-    rows = kardex.summary_rows(items, warehouses=warehouses, with_location=with_location)
     for n, row in enumerate(rows, start=1):
         central, site = _location_cells(source, row['scope_location'])
         ws.append(_clean([
@@ -100,6 +117,7 @@ def build_summary_sheet(
             row['project_name'],
             label,
             site,
+            *(row[key] for _header, key in extra),
         ]))
 
 
@@ -113,10 +131,11 @@ def _location_cells(source: str, location: str) -> tuple:
 
 def _with_warehouses(movements, with_location: bool):
     """
-    ``(movement, warehouse name, LOCACIÓN, UBICACIÓN EN OBRA)`` of each row: the location is the
-    one of the warehouse of the row.
+    ``(movement, warehouse name, LOCACIÓN, UBICACIÓN EN OBRA, OBSERVACIÓN)`` of each row: the
+    location is the one of the warehouse of the row.
     """
     movements = list(movements)
+    links = transfer_links.links_for_groups(mv.group_id for mv in movements)
     cache: dict = {}
     warehouses = [warehouse_of(mv, cache) for mv in movements]
     stores = {
@@ -137,13 +156,17 @@ def _with_warehouses(movements, with_location: bool):
             site_text=texts.get((mv.inventory_id, warehouse.pk), '') if warehouse else '',
             show_central=with_location,
         )
-        yield (mv, warehouse_name(mv, cache), *_location_cells(source, location))
+        yield (
+            mv, warehouse_name(mv, cache), *_location_cells(source, location),
+            _movement_note(mv, links.get(mv.group_id)),
+        )
 
 
 def build_entries_sheet(ws, movements, *, truncated: bool = False, with_location: bool = True):
     ws.title = ENTRIES_SHEET
     _start_sheet(ws, ENTRIES_HEADERS, truncated)
-    for n, (mv, warehouse, location, site) in enumerate(_with_warehouses(movements, with_location), start=1):
+    rows = _with_warehouses(movements, with_location)
+    for n, (mv, warehouse, location, site, note) in enumerate(rows, start=1):
         ws.append(_clean([
             n,
             mv.movement_date,
@@ -156,7 +179,7 @@ def build_entries_sheet(ws, movements, *, truncated: bool = False, with_location
             mv.po_number,
             mv.guide_number,
             mv.internal_transfer,
-            _movement_note(mv),
+            note,
             warehouse,
             site,
         ]))
@@ -166,7 +189,8 @@ def build_entries_sheet(ws, movements, *, truncated: bool = False, with_location
 def build_exits_sheet(ws, movements, *, truncated: bool = False, with_location: bool = True):
     ws.title = EXITS_SHEET
     _start_sheet(ws, EXITS_HEADERS, truncated)
-    for n, (mv, warehouse, location, site) in enumerate(_with_warehouses(movements, with_location), start=1):
+    rows = _with_warehouses(movements, with_location)
+    for n, (mv, warehouse, location, site, note) in enumerate(rows, start=1):
         ws.append(_clean([
             n,
             mv.voucher_number,
@@ -177,7 +201,7 @@ def build_exits_sheet(ws, movements, *, truncated: bool = False, with_location: 
             location,
             mv.internal_transfer,
             mv.destination_detail,
-            _movement_note(mv),
+            note,
             warehouse,
             site,
         ]))
@@ -205,7 +229,8 @@ def split_movements(qs, *, initial_loads_in_entries: bool = False):
 
 
 def build_summary_workbook(
-    items_qs, *, movements_qs=None, date_from=None, with_location=True, warehouses=None,
+    items_qs, *, movements_qs=None, date_from=None, date_to=None, with_location=True,
+    warehouses=None,
 ) -> Workbook:
     """
     Workbook with ``RESUMEN DE MOVIMIENTO`` and, when ``movements_qs`` is given,
@@ -219,6 +244,7 @@ def build_summary_workbook(
     items, truncated = truncate_for_export(items_qs)
     build_summary_sheet(
         wb.active, items, truncated=truncated, with_location=with_location, warehouses=warehouses,
+        date_from=date_from, date_to=date_to,
     )
     if movements_qs is not None:
         entries_qs, exits_qs = split_movements(

@@ -49,7 +49,7 @@ from django.db.models import (
 from django.db.models.functions import Coalesce
 
 from apps.warehouse.models import Inventory, InventoryMovement, InventoryStock
-from apps.warehouse.services import locations, site_locations
+from apps.warehouse.services import locations, site_locations, transfer_links
 from apps.warehouse.services.scope import document_rows_q, stock_rows_q
 
 _DEC = DecimalField(max_digits=18, decimal_places=3)
@@ -240,8 +240,27 @@ def count_undated_movements(inventory_ids_qs, warehouse=None) -> int:
     return qs.count()
 
 
+def _transfer_figures(totals: dict | None) -> dict:
+    totals = totals or {}
+    return {
+        f'transfers_{key}': float(totals.get(key) or 0) for key in ('sent', 'received', 'returned')
+    }
+
+
+def transfer_totals(qs, *, warehouses, date_from: date | None, date_to: date | None) -> dict:
+    """Part of the column totals that are transfers between warehouses (SYSPCC-047)."""
+    per_item = transfer_links.transfer_quantities(
+        qs.values('pk'), warehouses, date_from=date_from, date_to=date_to,
+    )
+    return _transfer_figures({
+        key: sum((totals[key] for totals in per_item.values()), _ZERO)
+        for key in ('sent', 'received', 'returned')
+    })
+
+
 def summary_rows(
     items, *, warehouses, with_untracked: bool = False, with_location: bool = True,
+    date_from: date | None = None, date_to: date | None = None,
 ) -> list:
     """
     :func:`summary_row` of each item plus ``scope_location``: where it is in the read scope
@@ -258,9 +277,13 @@ def summary_rows(
                 warehouses, [item.pk for item in items],
             ).items()
         }
+    transfers = transfer_links.transfer_quantities(
+        [item.pk for item in items], warehouses, date_from=date_from, date_to=date_to,
+    )
     return [
         {
             **summary_row(item, with_untracked=with_untracked, with_location=with_location),
+            **_transfer_figures(transfers.get(item.pk)),
             'scope_location': site_locations.shown_location(
                 source, item, site_text=texts.get(item.pk, ''), show_central=with_location,
             ),

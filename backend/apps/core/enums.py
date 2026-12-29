@@ -278,7 +278,7 @@ class MovementTypeChoices(models.TextChoices):
 class MovementSourceChoices(models.TextChoices):
     PURCHASE = 'PURCHASE', _('Compra')
     RETURN = 'RETURN', _('Devolución')
-    TRANSFER_IN = 'TRANSFER_IN', _('Transferencia entrante')
+    TRANSFER_IN = 'TRANSFER_IN', _('Transferencia interna (entre pisos)')
     INITIAL_LOAD = 'INITIAL_LOAD', _('Carga inicial')
     ADJUSTMENT = 'ADJUSTMENT', _('Ajuste de inventario')
 
@@ -289,6 +289,22 @@ class MovementDestinationChoices(models.TextChoices):
     EMPLOYEE = 'EMPLOYEE', _('Empleado')
     TRANSFER_OUT = 'TRANSFER_OUT', _('Transferencia saliente')
     ADJUSTMENT = 'ADJUSTMENT', _('Ajuste de inventario')
+    # SYSPCC-047: exit of a transfer between warehouses. Only the transfer service writes it.
+    WAREHOUSE = 'WAREHOUSE', _('Almacén')
+
+
+class TransferStatusChoices(models.TextChoices):
+    """SYSPCC-047: state of a transfer between warehouses."""
+    IN_TRANSIT = 'IN_TRANSIT', _('En tránsito')
+    RECEIVED = 'RECEIVED', _('Recibido')
+    RECEIVED_WITH_DIFFERENCE = 'RECEIVED_WITH_DIFFERENCE', _('Recibido con diferencia')
+    CANCELLED = 'CANCELLED', _('Anulado')
+
+
+class TransferResolutionChoices(models.TextChoices):
+    """SYSPCC-047: how Logistics settled the missing quantity of a transfer."""
+    RETURN_TO_ORIGIN = 'RETURN_TO_ORIGIN', _('Devolver al origen')
+    WRITE_OFF = 'WRITE_OFF', _('Dar de baja')
 
 
 # ---------------------------------------------------------------------------

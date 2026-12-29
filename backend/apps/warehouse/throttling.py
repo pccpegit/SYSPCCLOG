@@ -59,3 +59,16 @@ class WarehouseLocationThrottle(ThrottleCacheMixin, UserRateThrottle):
 
     def get_rate(self):
         return self.THROTTLE_RATES.get(self.scope) or self.DEFAULT_RATE
+
+
+class WarehouseTransferThrottle(ThrottleCacheMixin, UserRateThrottle):
+    """
+    Writes of the transfers between warehouses (SYSPCC-047, scope ``warehouse_transfer``). A new
+    transfer holds the guide counter, like any exit.
+    """
+
+    scope = 'warehouse_transfer'
+    DEFAULT_RATE = '30/min'
+
+    def get_rate(self):
+        return self.THROTTLE_RATES.get(self.scope) or self.DEFAULT_RATE

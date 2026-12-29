@@ -5,14 +5,14 @@ a ``project`` sent with a movement never creates one.
 import logging
 
 from django.db import IntegrityError, transaction
-from django.db.models import Count
+from django.db.models import Case, Count, IntegerField, Q, Value, When
 from rest_framework import status
 from rest_framework.exceptions import APIException, ValidationError
 
-from apps.core.enums import WarehouseKindChoices
+from apps.core.enums import TransferStatusChoices, WarehouseKindChoices
 from apps.core.models import Project
-from apps.warehouse.models import InventoryStock, Warehouse
-from apps.warehouse.services.scope import stock_rows_q
+from apps.warehouse.models import InventoryStock, Warehouse, WarehouseTransfer
+from apps.warehouse.services.scope import get_central_warehouse, stock_rows_q
 
 logger = logging.getLogger(__name__)
 
@@ -26,9 +26,19 @@ class WarehouseProjectExists(APIException):
 class WarehouseHasStock(APIException):
     status_code = status.HTTP_409_CONFLICT
     default_detail = (
-        'No se puede desactivar: el almacén todavía tiene stock. Primero debe quedar en cero.'
+        'No se puede desactivar: el almacén todavía tiene stock. Primero debe quedar en cero; '
+        'puede enviarlo a otro almacén desde el menú «Traslados».'
     )
     default_code = 'WAREHOUSE_HAS_STOCK'
+
+
+class WarehouseHasOpenTransfers(APIException):
+    status_code = status.HTTP_409_CONFLICT
+    default_detail = (
+        'No se puede desactivar: el almacén tiene traslados en tránsito. Confirme su recepción '
+        'o anúlelos primero.'
+    )
+    default_code = 'WAREHOUSE_HAS_OPEN_TRANSFERS'
 
 
 class WarehouseProtected(APIException):
@@ -49,6 +59,20 @@ def items_with_stock(warehouses: list) -> dict:
         f'w{w.pk}': Count('inventory_id', filter=stock_rows_q([w]), distinct=True) for w in warehouses
     })
     return {w.pk: counts[f'w{w.pk}'] for w in warehouses}
+
+
+def transfer_destinations():
+    """Active Central and project warehouses: where a transfer can go (SYSPCC-047)."""
+    get_central_warehouse()
+    return (
+        Warehouse.objects
+        .filter(is_active=True, kind__in=(WarehouseKindChoices.CENTRAL, WarehouseKindChoices.PROJECT))
+        .order_by(
+            Case(When(kind=WarehouseKindChoices.CENTRAL, then=Value(0)), default=Value(1),
+                 output_field=IntegerField()),
+            'name', 'pk',
+        )
+    )
 
 
 def available_projects():
@@ -94,6 +118,12 @@ def update_warehouse(warehouse: Warehouse, *, user, name=None, is_active=None) -
         if not is_active:
             if warehouse.kind == WarehouseKindChoices.CENTRAL:
                 raise WarehouseProtected()
+            # Transfers hold the row shared while they are created (SYSPCC-047).
+            if WarehouseTransfer.objects.filter(
+                Q(origin=warehouse) | Q(destination=warehouse),
+                status=TransferStatusChoices.IN_TRANSIT,
+            ).exists():
+                raise WarehouseHasOpenTransfers()
             if _with_stock(warehouse).exists():
                 raise WarehouseHasStock()
         warehouse.is_active = is_active

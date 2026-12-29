@@ -6,6 +6,7 @@ Warehouses and the user's scope (SYSPCC-045).
     GET   warehouses/available-projects/      LOGISTICS_CHIEF
     POST  warehouses/                         LOGISTICS_CHIEF
     PATCH warehouses/{id}/                    LOGISTICS_CHIEF
+    GET   warehouses/destinations/            every warehouse role (SYSPCC-047)
 """
 from drf_spectacular.utils import extend_schema
 from rest_framework import status, viewsets
@@ -23,6 +24,7 @@ from apps.warehouse.serializers_warehouses import (
     WarehouseSerializer,
     WarehouseUpdateSerializer,
     project_ref,
+    warehouse_ref,
 )
 from apps.warehouse.services import access
 from apps.warehouse.services import warehouses as warehouses_svc
@@ -119,6 +121,12 @@ class WarehouseViewSet(RejectNulQueryParamsMixin, viewsets.GenericViewSet):
         serializer.is_valid(raise_exception=True)
         warehouse = warehouses_svc.update_warehouse(warehouse, user=request.user, **serializer.validated_data)
         return Response(self._data(warehouse))
+
+    @extend_schema(tags=['warehouse'], summary='Almacenes a los que se puede trasladar material', responses={200: dict})
+    @action(detail=False, methods=['get'])
+    def destinations(self, request):
+        """Unpaginated on purpose: the short list of the destination selector. No stock data."""
+        return Response([warehouse_ref(w) for w in warehouses_svc.transfer_destinations()])
 
     @extend_schema(tags=['warehouse'], summary='Proyectos activos sin almacén', responses={200: dict})
     @action(detail=False, methods=['get'], url_path='available-projects')

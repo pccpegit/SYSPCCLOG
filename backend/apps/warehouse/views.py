@@ -65,6 +65,8 @@ from apps.warehouse.services import kardex as kardex_svc
 from apps.warehouse.services import locations as locations_svc
 from apps.warehouse.services import movements as warehouse_svc
 from apps.warehouse.services import site_locations as site_locations_svc
+from apps.warehouse.services import transfer_links as transfer_links_svc
+from apps.warehouse.services import transfers as transfers_svc
 from apps.warehouse.services import warehouse_labels
 from apps.warehouse.services.guides import GuideNumberBusyError
 from apps.warehouse.services.personal_matching import NO_DESTINATION_LABEL, destination_key
@@ -75,7 +77,7 @@ from apps.warehouse.throttling import (
     WarehouseLocationThrottle,
     WarehouseLookupThrottle,
 )
-from apps.core.enums import WarehouseKindChoices
+from apps.core.enums import MovementDestinationChoices, WarehouseKindChoices
 from apps.warehouse.services.scope import central_pool_q, stock_rows_q
 from apps.core.utils.excel import sanitize_excel_value, truncate_for_export
 
@@ -683,17 +685,35 @@ class InventoryViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets
             Inventory.objects.all(), self._stock_q(),
         ).filter(total_stock__lte=0).count()
 
+        in_transit = transfers_svc.units_in_transit(self._read_scope())
+        # A transfer is neither a purchase nor consumption: counted apart (SYSPCC-047).
+        today_movements = movements.filter(movement_date=today)
+        of_transfers = Q(group_id__in=transfer_links_svc.transfer_group_ids())
+        counted = {
+            f'today{suffix}_{name}': queryset.filter(movement_type=kind).count()
+            for suffix, queryset in (
+                ('', today_movements.exclude(of_transfers)),
+                ('_transfer', today_movements.filter(of_transfers)),
+            )
+            for name, kind in (('entries', 'ENTRY'), ('exits', 'EXIT'))
+        }
+
         return Response({
             'total_items': total_items,
             'low_stock_count': low_stock_count,
-            'today_entries': movements.filter(movement_type='ENTRY', movement_date=today).count(),
-            'today_exits': movements.filter(movement_type='EXIT', movement_date=today).count(),
+            **counted,
             # SYSPCC-025
             'pending_location_count': pending_location_count,
             'zero_stock_count': zero_stock_count,
             # Real stock (InventoryStock), the figure Inventario shows: the "units in stock" KPI.
             'total_units': float(stocks.aggregate(total=Sum('quantity'))['total'] or 0),
             'undated_movements': movements.filter(movement_date__isnull=True).count(),
+            # SYSPCC-047: sent and not yet received, towards and from the scope.
+            'incoming_in_transit_units': float(in_transit['incoming']),
+            'outgoing_in_transit_units': float(in_transit['outgoing']),
+            'pending_resolution_units': float(
+                transfers_svc.units_pending_resolution(self._read_scope())
+            ),
         })
 
     # -- location layout + assignment (Fase 3: Almacenamiento) ---------------
@@ -804,7 +824,12 @@ class InventoryViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets
                 kardex_svc.count_undated_movements(base.values('pk'), f['warehouse'])
                 if has_date_filter else 0
             ),
-            'totals': kardex_svc.summary_totals(qs),
+            'totals': {
+                **kardex_svc.summary_totals(qs),
+                **kardex_svc.transfer_totals(
+                    qs, warehouses=f['warehouse'], date_from=f['date_from'], date_to=f['date_to'],
+                ),
+            },
             # Items whose real stock has no movements behind it (seeded, edited in the admin or
             # loaded before the ledger): null when a date filter applies.
             'untracked_stock': kardex_svc.untracked_totals(
@@ -818,6 +843,7 @@ class InventoryViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets
             rows = kardex_svc.summary_rows(
                 qs[:kardex_svc.MAX_UNPAGINATED_ROWS], warehouses=f['warehouse'],
                 with_untracked=with_untracked, with_location=show_location,
+                date_from=f['date_from'], date_to=f['date_to'],
             )
             meta['truncated'] = total > kardex_svc.MAX_UNPAGINATED_ROWS
             return _no_store(Response({
@@ -829,6 +855,7 @@ class InventoryViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets
         response = self.get_paginated_response(kardex_svc.summary_rows(
             page, warehouses=f['warehouse'],
             with_untracked=with_untracked, with_location=show_location,
+            date_from=f['date_from'], date_to=f['date_to'],
         ))
         response.data['meta'] = meta
         return _no_store(response)
@@ -853,7 +880,7 @@ class InventoryViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets
                 movements_qs = movements_qs.filter(movement_date__lte=f['date_to'])
 
         wb = exports_svc.build_summary_workbook(
-            qs, movements_qs=movements_qs, date_from=f['date_from'],
+            qs, movements_qs=movements_qs, date_from=f['date_from'], date_to=f['date_to'],
             with_location=self._show_locations(), warehouses=f['warehouse'],
         )
 
@@ -996,6 +1023,10 @@ class MovementViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets.
 
         if movement_type:
             qs = qs.filter(movement_type=movement_type)
+        # SYSPCC-047: only the movements of transfers between warehouses. TRANSFER (the movement
+        # type) is something else and nothing creates it.
+        if params.get('transfers') == 'true':
+            qs = qs.filter(group_id__in=transfer_links_svc.transfer_group_ids())
         if search:
             qs = qs.filter(
                 Q(movement_number__icontains=search) |
@@ -1041,6 +1072,7 @@ class MovementViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets.
             qs = (
                 qs.filter(destination_personal__isnull=True)
                 .exclude(destination_detail='').exclude(destination_detail__iexact=NO_DESTINATION_LABEL)
+                .exclude(destination_type=MovementDestinationChoices.WAREHOUSE)
             )
         if params.get('no_destination') == 'true':
             qs = qs.filter(movement_type='EXIT', destination_detail__iexact=NO_DESTINATION_LABEL)
@@ -1116,6 +1148,8 @@ class MovementViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets.
         serializer = ExitCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         d = serializer.validated_data
+        if d['destination_type'] == MovementDestinationChoices.WAREHOUSE:
+            raise access.UseTransferEndpoint()
         warehouse = _write_warehouse(
             request, d.get('warehouse'), destination_type=d['destination_type'],
             personal=d.get('destination_personal'),
@@ -1225,6 +1259,8 @@ class MovementViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets.
         serializer = BatchExitCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         d = serializer.validated_data
+        if d['destination_type'] == MovementDestinationChoices.WAREHOUSE:
+            raise access.UseTransferEndpoint()
         warehouse = _write_warehouse(
             request, d.get('warehouse'), destination_type=d['destination_type'],
             personal=d.get('destination_personal'),
@@ -1366,6 +1402,7 @@ class MovementViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets.
                     .filter(destination_personal__isnull=True)
                     .exclude(destination_detail='')
                     .exclude(destination_detail__iexact=NO_DESTINATION_LABEL)
+                    .exclude(destination_type=MovementDestinationChoices.WAREHOUSE)
                     .values_list('destination_detail', flat=True)
                     .distinct()
                 )
@@ -1379,12 +1416,12 @@ class MovementViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets.
                     InventoryMovement.objects.all(), request.user, field='warehouse_obj',
                 ).filter(
                     destination_personal__isnull=True, destination_detail__in=chunk,
-                ).update(destination_personal=personal)
+                ).exclude(destination_type=MovementDestinationChoices.WAREHOUSE).update(destination_personal=personal)
                 linked_groups += access.scope_queryset(
                     MovementGroup.objects.all(), request.user, field='warehouse_obj',
                 ).filter(
                     destination_personal__isnull=True, destination_detail__in=chunk,
-                ).update(destination_personal=personal)
+                ).exclude(destination_type=MovementDestinationChoices.WAREHOUSE).update(destination_personal=personal)
 
         logger.info(
             'warehouse.link_personal',
@@ -1406,18 +1443,20 @@ class MovementViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets.
         so the frontend can render a multi-item vale.
         """
         movement = self.get_object()
+        line = MovementListSerializer(movement).data
 
         # Shared fields
         data = {
             'movement_number': movement.movement_number,
             'movement_type': movement.movement_type,
-            'movement_type_display': movement.get_movement_type_display(),
+            'movement_type_display': line['movement_type_display'],
+            'transfer': line['transfer'],
             'date': movement.created_at.strftime('%d/%m/%Y %H:%M'),
             'movement_date': movement.movement_date.isoformat() if movement.movement_date else None,
             'voucher_number': movement.voucher_number,
             # SYSPCC-041: automatic guide of the vale (null for entries and history)
             'internal_guide_number': movement.group.internal_guide_number if movement.group_id else None,
-            'warehouse': MovementListSerializer(movement).data['warehouse'],
+            'warehouse': line['warehouse'],
             'warehouse_code': movement.warehouse,
             'warehouse_display': movement.get_warehouse_display(),
             'project': movement.project.name if movement.project else '',
@@ -1573,12 +1612,18 @@ class MovementViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets.
         for cell in ws[2 if was_truncated else 1]:
             cell.font = bold
 
+        qs = list(qs)
+        links = transfer_links_svc.links_for_groups(mv.group_id for mv in qs)
         for mv in qs:
+            link = links.get(mv.group_id)
             provider_dest = mv.supplier_name or mv.destination_detail or ''
+            if link:
+                sent = link.kind == transfer_links_svc.SENT
+                provider_dest = link.counterpart.name if sent else link.direction
             ws.append([
                 sanitize_excel_value(v) for v in [
                     mv.movement_number,
-                    mv.get_movement_type_display(),
+                    f'{link.label} {link.transfer.transfer_number}' if link else mv.get_movement_type_display(),
                     operational_date_label(mv.movement_date),
                     mv.inventory.product_code,
                     mv.inventory.description,

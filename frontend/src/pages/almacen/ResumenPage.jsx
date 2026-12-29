@@ -31,6 +31,12 @@ function buildParams(f) {
   return params;
 }
 
+const TRANSFER_COLUMNS = [
+  { key: 'transfers_received', label: 'Traslado recibido' },
+  { key: 'transfers_sent', label: 'Traslado enviado' },
+  { key: 'transfers_returned', label: 'Devuelto (anulación o diferencia)' },
+];
+
 const NUM = 'px-4 py-3 text-right tabular-nums';
 
 /**
@@ -125,6 +131,9 @@ export default function ResumenPage() {
     ? 0
     : state.rows.filter((r) => r.current_stock != null && Number(r.current_stock) !== Number(r.closing_stock)).length;
   const loading = state.status === 'loading';
+  // SYSPCC-047: detalle de lo que, dentro de ingresos y egresos, fue movimiento entre almacenes.
+  // Se decide con los totales de todo el resultado, no con la página: no cambian al paginar.
+  const transferColumns = TRANSFER_COLUMNS.filter((c) => Number(totals?.[c.key]));
 
   const exportBook = () => download.run(
     () => exportMovementSummary({
@@ -214,6 +223,12 @@ export default function ResumenPage() {
 
       <p role="status" aria-live="polite" className="sr-only">{announcement}</p>
 
+      {transferColumns.length > 0 && (
+        <Banner tone="blue">
+          Las columnas de traslado muestran cuánto de los ingresos y egresos fue movimiento entre almacenes: no es compra ni consumo.
+        </Banner>
+      )}
+
       {divergentRows > 0 && (
         <Banner tone="amber">
           En esta página, {divergentRows} {divergentRows === 1 ? 'ítem tiene' : 'ítems tienen'} un stock en Inventario distinto al calculado
@@ -254,6 +269,7 @@ export default function ResumenPage() {
                   <th scope="col" className={`${thCls} text-right`}>Inv. inicial</th>
                   <th scope="col" className={`${thCls} text-right`}>Ingresos</th>
                   <th scope="col" className={`${thCls} text-right`}>Egresos</th>
+                  {transferColumns.map((c) => <th key={c.key} scope="col" className={`${thCls} text-right`}>{c.label}</th>)}
                   <th scope="col" className={`${thCls} text-right`}>Stock actual</th>
                   {locationColumn && <th scope="col" className={thCls}>Ubicación</th>}
                   <th scope="col" className={thCls}>Observación</th>
@@ -281,6 +297,7 @@ export default function ResumenPage() {
                     <td className={`${NUM} text-gray-700`}>{formatQty(row.initial_stock)}</td>
                     <td className={`${NUM} text-emerald-700 dark:text-emerald-400`}>{formatQty(row.entries)}</td>
                     <td className={`${NUM} text-rose-600 dark:text-rose-400`}>{formatQty(row.exits)}</td>
+                    {transferColumns.map((c) => <td key={c.key} className={`${NUM} text-gray-700`}>{formatQty(row[c.key] ?? 0)}</td>)}
                     <td className={`${NUM} font-bold ${row.closing_stock <= 0 ? 'text-red-600 dark:text-red-400' : 'text-gray-900'}`}>{formatQty(row.closing_stock)}</td>
                     {showLocation && <td className="px-4 py-3 text-xs font-mono text-gray-700 whitespace-nowrap">{row.location || '—'}</td>}
                     {!showLocation && locationColumn && <td className="px-4 py-3 text-xs text-gray-700 min-w-[8rem] break-words">{row.scope_location || 'Sin ubicación'}</td>}
@@ -298,6 +315,7 @@ export default function ResumenPage() {
                     <td className={NUM}>{formatQty(totals.initial)}</td>
                     <td className={`${NUM} text-emerald-700 dark:text-emerald-400`}>{formatQty(totals.entries)}</td>
                     <td className={`${NUM} text-rose-600 dark:text-rose-400`}>{formatQty(totals.exits)}</td>
+                    {transferColumns.map((c) => <td key={c.key} className={NUM}>{formatQty(totals[c.key] ?? 0)}</td>)}
                     <td className={NUM}>{formatQty(totals.closing)}</td>
                     <td colSpan={locationColumn ? 3 : 2} />
                   </tr>

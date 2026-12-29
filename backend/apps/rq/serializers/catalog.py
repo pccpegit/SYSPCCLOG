@@ -66,6 +66,10 @@ class StockAvailabilityItemSerializer(serializers.Serializer):
     coverage = serializers.ChoiceField(
         choices=['FULL', 'PARTIAL', 'NONE', 'NOT_COMPARABLE'], allow_null=True,
     )
+    # Stock of the linked product in the warehouse of the project; informative (SYSPCC-048).
+    project_warehouse_stock = serializers.DecimalField(
+        max_digits=14, decimal_places=3, allow_null=True,
+    )
 
 
 class StockAvailabilitySummarySerializer(serializers.Serializer):

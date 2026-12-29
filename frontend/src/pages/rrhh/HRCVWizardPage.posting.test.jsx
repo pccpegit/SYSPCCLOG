@@ -268,7 +268,11 @@ describe('Paso 1 — revisión y autoguardado', () => {
   async function review(extra = {}) {
     hrApi.getCVAnalysis.mockResolvedValue({ data: draft({ has_posting: true }) });
     renderWizard(withProposal({ proposal: proposal(extra) }));
-    return screen.findByRole('heading', { name: 'Revisa los requisitos' });
+    const heading = await screen.findByRole('heading', { name: 'Revisa los requisitos' });
+    // The step focuses its heading in an effect that can run after the heading is on screen. A
+    // test that starts editing before it gets its field blurred, which saves at once.
+    await waitFor(() => expect(heading).toHaveFocus());
+    return heading;
   }
 
   it('autoguarda 1,5 s después de editar y muestra Guardando… → Guardado', async () => {

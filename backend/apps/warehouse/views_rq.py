@@ -39,6 +39,7 @@ from apps.warehouse.serializers_rq import (
     PickingSerializer,
     ReverseInputSerializer,
 )
+from apps.warehouse.serializers_warehouses import warehouse_ref
 from apps.warehouse.services import access
 from apps.warehouse.services import rq_fulfillment as fulfillment
 from apps.warehouse.services.guides import GuideNumberBusyError
@@ -110,6 +111,18 @@ def _integrity_error(exc, request, rq_id, event):
         'Actualice la pantalla e intente nuevamente.',
         'INTEGRITY_CONFLICT',
     )
+
+
+def _transfer_ref(transfer) -> dict | None:
+    if transfer is None:
+        return None
+    return {
+        'id': transfer.pk,
+        'transfer_number': transfer.transfer_number,
+        'status': transfer.status,
+        'status_display': transfer.get_status_display(),
+        'destination': warehouse_ref(transfer.destination),
+    }
 
 
 class PendingRequestDeliveryViewSet(RejectNulQueryParamsMixin, viewsets.ViewSet):
@@ -194,6 +207,7 @@ class PendingRequestDeliveryViewSet(RejectNulQueryParamsMixin, viewsets.ViewSet)
                 [dict(line) for line in data['lines']],
                 movement_date=data.get('movement_date'),
                 notes=data.get('notes', ''),
+                expected_destination_mode=data.get('expected_destination_mode'),
             )
         except fulfillment.DeliveryError as exc:
             return _error(exc, request, rq_id)
@@ -205,7 +219,9 @@ class PendingRequestDeliveryViewSet(RejectNulQueryParamsMixin, viewsets.ViewSet)
         except Exception:
             return _unexpected(request, rq_id, 'warehouse.rq_delivery.failed')
 
-        return self._created(request, rq_id, result.dispatch.pk)
+        return self._created(
+            request, rq_id, result.dispatch.pk, transfer=_transfer_ref(result.transfer),
+        )
 
     # -- reverse ------------------------------------------------------------------
 
@@ -237,8 +253,10 @@ class PendingRequestDeliveryViewSet(RejectNulQueryParamsMixin, viewsets.ViewSet)
 
         return self._created(request, rq_id, reversal.pk)
 
-    def _created(self, request, rq_id, dispatch_id):
+    def _created(self, request, rq_id, dispatch_id, **extra):
         picking = self._fresh_picking(request, rq_id)
         delivery = next(d for d in picking['deliveries'] if d['id'] == dispatch_id)
-        payload = DeliveryResultSerializer({'delivery': delivery, 'picking': picking}).data
+        payload = DeliveryResultSerializer(
+            {'delivery': delivery, 'picking': picking, **extra},
+        ).data
         return _no_store(Response(payload, status=status.HTTP_201_CREATED))

@@ -63,6 +63,7 @@ ORDERING = {
 _SEARCH_MAX_LENGTH = 100
 _RELATED = (
     'origin', 'destination', 'out_group', 'created_by', 'received_by', 'cancelled_by', 'resolved_by',
+    'request',
 )
 _NOT_FOUND = {
     'error': True, 'status_code': 404, 'detail': 'El traslado no existe.', 'code': 'not_found',
@@ -170,6 +171,11 @@ class WarehouseTransferViewSet(RejectNulQueryParamsMixin, viewsets.GenericViewSe
             queryset = queryset.filter(
                 status=TransferStatusChoices.RECEIVED_WITH_DIFFERENCE, resolution='',
             )
+        request_id = params.get('request')
+        if request_id:
+            if not (request_id.isascii() and request_id.isdigit() and len(request_id) <= 18):
+                raise ValidationError({'request': 'Requerimiento no válido.'})
+            queryset = queryset.filter(request_id=int(request_id))
         date_from, date_to = _parse_date_range(params)
         if date_from:
             queryset = queryset.filter(out_group__movement_date__gte=date_from)
@@ -193,7 +199,7 @@ class WarehouseTransferViewSet(RejectNulQueryParamsMixin, viewsets.GenericViewSe
         tags=['warehouse'], summary='Traslados entre almacenes (dentro del alcance)',
         parameters=[OpenApiParameter(n, str, required=False) for n in (
             'warehouse', 'direction', 'status', 'pending_resolution', 'date_from', 'date_to',
-            'search', 'ordering', 'page', 'page_size')],
+            'search', 'ordering', 'page', 'page_size', 'request')],
         responses={200: dict},
     )
     def list(self, request):
@@ -295,9 +301,10 @@ class WarehouseTransferViewSet(RejectNulQueryParamsMixin, viewsets.GenericViewSe
 
     def _act(self, request, pk, serializer_class, operation, group_field=None):
         """Common shape of the actions: scope (404), payload, service, voucher PDF, detail."""
-        if self._find(pk) is None:
+        found = self._find(pk)
+        if found is None:
             return Response(_NOT_FOUND, status=status.HTTP_404_NOT_FOUND)
-        serializer = serializer_class(data=request.data)
+        serializer = serializer_class(data=request.data, context={'transfer': found})
         serializer.is_valid(raise_exception=True)
         transfer = operation(user=request.user, transfer_id=int(pk), **serializer.validated_data)
         group = getattr(transfer, group_field(transfer)) if group_field else None

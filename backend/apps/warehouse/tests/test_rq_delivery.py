@@ -994,7 +994,7 @@ class TestReverse:
         body = response.json()
         assert body['code'] == 'RQ_NOT_REVERSIBLE_STATE'
         assert body['detail'] == ('La entrega ya no se puede anular en este estado; '
-                                  'corrígelo con el ciclo de reclamo.')
+                                  'corríjalo con el ciclo de reclamo.')
         assert body['status'] == status and body['allowed_statuses'] == ['IN_STOCK', 'QUALITY_APPROVED']
         assert pool(item.inventory_item) == Decimal('8.000')
         assert not WarehouseDispatch.objects.filter(reverses__isnull=False).exists()

@@ -44,6 +44,8 @@ DESTINATION_KINDS = (WarehouseKindChoices.CENTRAL, WarehouseKindChoices.PROJECT)
 RESOLVER_ROLES = frozenset({RoleChoices.LOGISTICS_CHIEF, RoleChoices.LOGISTICS_SUPERVISOR})
 _NUMBERING_ATTEMPTS = 3
 _NUMBER_COLUMNS = ('group_number', 'movement_number')
+# Free-text action of the request history (not a workflow action).
+DIFFERENCE_SETTLED_ACTION = 'TRANSFER_DIFFERENCE_SETTLED'
 _ZERO = Decimal('0')
 
 
@@ -139,6 +141,16 @@ class TransferNotInTransit(_Conflict):
     default_code = 'TRANSFER_NOT_IN_TRANSIT'
 
 
+class TransferLinkedToRequest(_Conflict):
+    default_detail = (
+        'Este traslado es la entrega de un requerimiento y no se anula desde «Traslados». Anule '
+        'la entrega en «Picking y entrega»; si el requerimiento ya no lo admite, el almacén de '
+        'obra debe recibir el traslado indicando lo que llegó (aunque sea cero) y Logística '
+        'conciliará la diferencia.'
+    )
+    default_code = 'TRANSFER_LINKED_TO_REQUEST'
+
+
 class TransferHasNoDifference(_Conflict):
     default_detail = 'Este traslado no tiene ninguna diferencia por conciliar.'
     default_code = 'TRANSFER_HAS_NO_DIFFERENCE'
@@ -204,7 +216,7 @@ def capabilities(transfer, *, user_id: int, operable_ids: set, roles: set) -> di
     in_transit = transfer.status == TransferStatusChoices.IN_TRANSIT
     return {
         'can_receive': in_transit and transfer.destination_id in operable_ids,
-        'can_cancel': in_transit and (
+        'can_cancel': in_transit and transfer.request_id is None and (
             transfer.origin_id in operable_ids or RoleChoices.LOGISTICS_CHIEF in roles
         ),
         'can_resolve': (
@@ -311,8 +323,12 @@ def _entry(*, user, transfer, warehouse, lines: list, source_type: str, movement
         raise StockLimitExceeded(str(exc)) from None
 
 
-def _guide(transfer) -> str:
-    return transfer.out_group.internal_guide_number
+def _voucher_reference(transfer) -> str:
+    """``Guía GR-… .`` of the vouchers of a transfer, plus the request it serves."""
+    text = f'Guía {transfer.out_group.internal_guide_number}.'
+    if transfer.request_id:
+        text += f' RQ {transfer.request.rq_number}.'
+    return text
 
 
 # ---------------------------------------------------------------------------
@@ -356,6 +372,7 @@ def _recent_duplicate_exists(user, origin, destination, wanted: dict) -> bool:
         .filter(
             created_by=user, origin=origin, destination=destination,
             created_at__gte=timezone.now() - movements.DUPLICATE_EXIT_WINDOW,
+            request__isnull=True,   # a request delivery has its own double-submit rule
         )
         .exclude(status=TransferStatusChoices.CANCELLED)
     )
@@ -481,7 +498,7 @@ def receive_transfer(
         ],
         source_type='TRANSFER_IN', movement_date=reception_date,
         # The transfer number is not repeated: screens and exports already name it.
-        notes=f'Guía {_guide(transfer)}.' + (f' {note}' if note else ''),
+        notes=_voucher_reference(transfer) + (f' {note}' if note else ''),
     )
     WarehouseTransferItem.objects.bulk_update(lines.values(), ['quantity_received', 'line_note'])
     _commit_state(
@@ -515,6 +532,8 @@ def cancel_transfer(*, user, transfer_id: int, reason: str) -> WarehouseTransfer
             user, transfer, 'cancel',
             'Solo quien opera el almacén de origen o el Jefe Logístico pueden anular el traslado.',
         )
+    if transfer.request_id:     # only the reversal of the delivery cancels it
+        raise TransferLinkedToRequest()
     _require_in_transit(transfer)
     reason = (reason or '').strip()
     if not reason:
@@ -524,7 +543,7 @@ def cancel_transfer(*, user, transfer_id: int, reason: str) -> WarehouseTransfer
         user=user, transfer=transfer, warehouse=transfer.origin,
         lines=list(transfer.items.values_list('inventory_id', 'quantity_sent')),
         source_type='RETURN', movement_date=timezone.localdate(),
-        notes=f'Guía {_guide(transfer)}. {reason}',
+        notes=f'{_voucher_reference(transfer)} {reason}',
     )
     _commit_state(
         transfer,
@@ -550,6 +569,15 @@ def resolve_difference(*, user, transfer_id: int, action: str, note: str) -> War
     Logistics settles the missing quantity: ``RETURN_TO_ORIGIN`` enters it back in the origin,
     ``WRITE_OFF`` leaves it as a loss without any stock movement.
     """
+    # A linked transfer touches its request: lock order Request -> lines -> transfer.
+    request = None
+    request_id = (
+        WarehouseTransfer.objects.filter(pk=transfer_id).values_list('request_id', flat=True).first()
+    )
+    if request_id:
+        from apps.warehouse.services import rq_fulfillment
+
+        request = rq_fulfillment.lock_request_of_transfer(request_id)
     transfer = _locked_transfer(transfer_id)
     if not roles_of(user) & RESOLVER_ROLES:
         _deny(user, transfer, 'resolve', 'Solo el Jefe o el Supervisor Logístico pueden conciliar diferencias.')
@@ -566,6 +594,10 @@ def resolve_difference(*, user, transfer_id: int, action: str, note: str) -> War
     if not note:
         raise ResolutionNoteRequired()
 
+    missing = {
+        line.inventory_id: line.quantity_sent - line.quantity_received
+        for line in transfer.items.all() if line.quantity_sent > line.quantity_received
+    }
     return_group = None
     if action == TransferResolutionChoices.RETURN_TO_ORIGIN:
         if not transfer.origin.is_active:
@@ -575,12 +607,9 @@ def resolve_difference(*, user, transfer_id: int, action: str, note: str) -> War
             )
         return_group = _entry(
             user=user, transfer=transfer, warehouse=transfer.origin,
-            lines=[
-                (line.inventory_id, line.quantity_sent - line.quantity_received)
-                for line in transfer.items.all() if line.quantity_sent > line.quantity_received
-            ],
+            lines=list(missing.items()),
             source_type='RETURN', movement_date=timezone.localdate(),
-            notes=f'Guía {_guide(transfer)}. {note}',
+            notes=f'{_voucher_reference(transfer)} {note}',
         )
     _commit_state(
         transfer,
@@ -592,11 +621,147 @@ def resolve_difference(*, user, transfer_id: int, action: str, note: str) -> War
         resolved_by=user,
         resolved_at=timezone.now(),
     )
+    adjusted = False
+    if request is not None:
+        adjusted = _settle_in_request(
+            user=user, request=request, transfer=transfer, missing=missing,
+        )
     logger.info(
-        'warehouse.transfer.resolved transfer_id=%s action=%s user_id=%s',
-        transfer.pk, action, user.pk,
+        'warehouse.transfer.resolved transfer_id=%s action=%s user_id=%s request_adjusted=%s',
+        transfer.pk, action, user.pk, adjusted,
     )
     return transfer
+
+
+# ---------------------------------------------------------------------------
+# Deliveries of a request (SYSPCC-048)
+#
+# The exit, its stock discount and its guide belong to ``services/rq_fulfillment.py``: these only
+# add or close the transfer around them, inside the caller's transaction.
+# ---------------------------------------------------------------------------
+
+def register_request_transfer(
+    *, user, request, destination: Warehouse, out_group, lines: list, notes: str = '',
+) -> WarehouseTransfer:
+    """
+    The exit ``out_group`` of a delivery travels to ``destination``. ``lines`` is
+    ``[(inventory_id, quantity)]``; repeated items are added up (one line per item).
+    """
+    quantities: dict = {}
+    for inventory_id, quantity in lines:
+        quantities[inventory_id] = quantities.get(inventory_id, _ZERO) + quantity
+    transfer = WarehouseTransfer.objects.create(
+        origin=out_group.warehouse_obj, destination=destination, out_group=out_group,
+        request=request, notes=notes, created_by=user,
+    )
+    WarehouseTransferItem.objects.bulk_create([
+        WarehouseTransferItem(transfer=transfer, inventory_id=inventory_id, quantity_sent=quantity)
+        for inventory_id, quantity in quantities.items()
+    ])
+    logger.info(
+        'warehouse.transfer.created transfer_id=%s origin_id=%s destination_id=%s guide=%s '
+        'lines=%s user_id=%s request_id=%s',
+        transfer.pk, transfer.origin_id, destination.pk, out_group.internal_guide_number,
+        len(quantities), user.pk, request.pk,
+    )
+    return transfer
+
+
+def lock_delivery_transfer(out_group):
+    """The locked transfer whose exit is ``out_group``, or ``None`` (consumption)."""
+    return WarehouseTransfer.objects.select_for_update().filter(out_group=out_group).first()
+
+
+def cancel_with_delivery(*, user, transfer, entry_group, reason: str) -> None:
+    """
+    The reversal of a delivery cancels its transfer: ``entry_group`` (the reversal entry, which
+    already returned the stock to the origin) is its cancellation voucher.
+    """
+    _commit_state(
+        transfer,
+        expected={'status': TransferStatusChoices.IN_TRANSIT},
+        conflict=TransferNotInTransit,
+        status=TransferStatusChoices.CANCELLED,
+        cancel_group=entry_group,
+        cancelled_by=user,
+        cancelled_at=timezone.now(),
+        cancel_reason=reason,
+    )
+    logger.info(
+        'warehouse.transfer.cancelled transfer_id=%s origin_id=%s user_id=%s request_id=%s',
+        transfer.pk, transfer.origin_id, user.pk, transfer.request_id,
+    )
+
+
+def _settle_in_request(*, user, request, transfer, missing: dict) -> bool:
+    """
+    What settling a difference means for the request the transfer serves. The delivered
+    quantities only change when the material came back AND the request still admits reversals
+    (the status and the workflow never change). Every settlement is written in its history.
+    """
+    from apps.rq.models import ActivityLog
+    from apps.warehouse.services import rq_fulfillment
+
+    returned = transfer.resolution == TransferResolutionChoices.RETURN_TO_ORIGIN
+    adjusted = (
+        returned
+        and request.status in rq_fulfillment.DELIVERABLE_STATUSES
+        and rq_fulfillment.register_partial_reversal(
+            request=request, transfer=transfer, entry=transfer.return_group,
+            missing=missing, user=user,
+        )
+    )
+    lines = '; '.join(
+        f'{line.inventory.product_code}: faltó {movements.format_quantity(missing[line.inventory_id])} '
+        f'{line.inventory.unit}'
+        for line in transfer.items.select_related('inventory').order_by('pk')
+        if line.inventory_id in missing
+    )
+    outcome = 'devuelta al Almacén Central' if returned else 'dada de baja'
+    effect = (
+        'Lo entregado del requerimiento se redujo y puede volver a entregarse.' if adjusted
+        else 'Las cantidades entregadas del requerimiento no cambian.'
+    )
+    ActivityLog.objects.create(
+        request=request, user=user, action=DIFFERENCE_SETTLED_ACTION,
+        detail=(
+            f'Traslado {transfer.transfer_number}: diferencia {outcome} por '
+            f'{user.get_full_name() or user.username} el {timezone.localtime():%d/%m/%Y %H:%M}. '
+            f'{lines}. {effect} Nota: {transfer.resolution_note}'
+        ),
+    )
+    return adjusted
+
+
+def request_delivery_outcome(transfer) -> dict:
+    """``request_delivery_adjusted`` / ``_message`` of a settled transfer of a request."""
+    from apps.warehouse.models import WarehouseDispatch
+
+    if transfer.resolution != TransferResolutionChoices.RETURN_TO_ORIGIN:
+        adjusted, message = False, (
+            'La diferencia se dio de baja: el requerimiento sigue contando lo entregado porque '
+            'el Almacén Central sí lo entregó.'
+        )
+    elif WarehouseDispatch.objects.filter(
+        movement_group_id=transfer.return_group_id, reverses__isnull=False,
+    ).exists():
+        adjusted, message = True, (
+            'Lo faltante volvió al Almacén Central y se descontó de lo entregado del '
+            'requerimiento: puede volver a entregarse.'
+        )
+    else:
+        adjusted, message = False, (
+            'Lo faltante volvió al Almacén Central, pero el requerimiento ya no admite cambios '
+            'en sus entregas: sigue figurando como entregado.'
+        )
+    return {'request_delivery_adjusted': adjusted, 'request_delivery_message': message}
+
+
+def delivery_transfer_of(request, dispatch_id):
+    """The transfer of delivery ``dispatch_id`` of ``request``, or ``None``. Read only."""
+    return WarehouseTransfer.objects.filter(
+        request=request, out_group__warehouse_dispatch__pk=dispatch_id,
+    ).first()
 
 
 # ---------------------------------------------------------------------------

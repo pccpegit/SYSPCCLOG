@@ -26,6 +26,8 @@ import ApprovalChain from '../../components/requests/ApprovalChain';
 import StatusBadge from '../../components/ui/StatusBadge';
 import PriorityBadge from '../../components/ui/PriorityBadge';
 import ConfirmModal from '../../components/ui/ConfirmModal';
+import { DispatchTransferNotice, PendingSiteReception } from '../../components/almacen/transfers/DeliveryTransfer';
+import { destinationChange, expectedDestinationMode, deliveryDestinationName, dispatchByTransferText } from '../../utils/transfers';
 import { useToast } from '../../context/useToast';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -234,7 +236,7 @@ function ItemsTable({ items, qcChecked, onQcToggle, showQC }) {
                     {item.description}
                     {hasIssue && (
                       <span className="ml-2 text-xs font-medium text-red-600 dark:text-red-400 bg-red-100 dark:bg-red-500/10 px-1.5 py-0.5 rounded">
-                        Con observacion
+                        Con observación
                       </span>
                     )}
                   </td>
@@ -317,19 +319,19 @@ function ReceptionPanel({ submitting, notes, onNotes, guideNumber, onGuide, onAc
       <div className="bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 rounded-xl p-4 flex gap-3">
         <Info size={16} className="text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
         <div>
-          <p className="text-sm font-semibold text-amber-800 dark:text-amber-300">Recepcion Pendiente</p>
+          <p className="text-sm font-semibold text-amber-800 dark:text-amber-300">Recepción Pendiente</p>
           <p className="text-xs text-amber-700 dark:text-amber-300 mt-0.5 leading-relaxed">
-            Registre la recepcion fisica de los materiales. Ingrese el numero de guia de
+            Registre la recepción física de los materiales. Ingrese el número de guía de
             remision del proveedor.
           </p>
         </div>
       </div>
 
       <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6 space-y-4">
-        <h2 className="text-sm font-semibold text-gray-700">Datos de Recepcion</h2>
+        <h2 className="text-sm font-semibold text-gray-700">Datos de Recepción</h2>
 
         <TextField
-          label="Numero de guia de remision *"
+          label="Número de guía de remisión *"
           value={guideNumber}
           onChange={onGuide}
           placeholder="Ej. GR-2024-00123"
@@ -348,12 +350,12 @@ function ReceptionPanel({ submitting, notes, onNotes, guideNumber, onGuide, onAc
           className="w-full inline-flex items-center justify-center gap-2 px-4 py-3.5 bg-teal-600 text-white text-base font-bold rounded-xl hover:bg-teal-700 hover:shadow-lg transition-all duration-200 disabled:opacity-50 shadow-md"
         >
           <Warehouse size={20} />
-          {submitting ? 'Procesando...' : 'Registrar Recepcion de Materiales'}
+          {submitting ? 'Procesando...' : 'Registrar Recepción de Materiales'}
         </button>
 
         {!guideNumber.trim() && (
           <p className="text-xs text-amber-600 dark:text-amber-400 text-center">
-            Ingrese el numero de guia de remision para continuar.
+            Ingrese el número de guía de remisión para continuar.
           </p>
         )}
       </div>
@@ -372,7 +374,7 @@ function QualityControlPanel({ submitting, notes, onNotes, qcChecked, onApprove,
         <div>
           <p className="text-sm font-semibold text-blue-800 dark:text-blue-300">Control de Calidad</p>
           <p className="text-xs text-blue-700 dark:text-blue-300 mt-0.5 leading-relaxed">
-            Revise cada item de la tabla. Marque los items con observaciones. Si todo esta
+            Revise cada ítem de la tabla. Marque los ítems con observaciones. Si todo está
             conforme, apruebe la calidad. Si hay problemas graves, genere el reclamo.
           </p>
         </div>
@@ -385,7 +387,7 @@ function QualityControlPanel({ submitting, notes, onNotes, qcChecked, onApprove,
           <div className="flex items-center gap-2 px-3 py-2 bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/30 rounded-lg">
             <AlertCircle size={14} className="text-red-500 shrink-0" />
             <p className="text-xs text-red-700 dark:text-red-300 font-medium">
-              {qcChecked.size} item{qcChecked.size !== 1 ? 's' : ''} con observaciones marcado{qcChecked.size !== 1 ? 's' : ''}.
+              {qcChecked.size} ítem{qcChecked.size !== 1 ? 's' : ''} con observaciones marcado{qcChecked.size !== 1 ? 's' : ''}.
             </p>
           </div>
         )}
@@ -418,7 +420,7 @@ function QualityControlPanel({ submitting, notes, onNotes, qcChecked, onApprove,
 
         {!hasIssues && (
           <p className="text-xs text-gray-400 text-center">
-            Para rechazar por calidad, marque al menos un item con observaciones en la tabla.
+            Para rechazar por calidad, marque al menos un ítem con observaciones en la tabla.
           </p>
         )}
       </div>
@@ -427,7 +429,7 @@ function QualityControlPanel({ submitting, notes, onNotes, qcChecked, onApprove,
 }
 
 // QUALITY_APPROVED — dispatch to site
-function DispatchPanel({ submitting, notes, onNotes, dispatchNumber, onDispatch, onAction }) {
+function DispatchPanel({ transferTo, submitting, notes, onNotes, dispatchNumber, onDispatch, onAction }) {
   return (
     <div className="space-y-4">
       <div className="bg-indigo-50 dark:bg-indigo-500/10 border border-indigo-200 dark:border-indigo-500/30 rounded-xl p-4 flex gap-3">
@@ -435,11 +437,13 @@ function DispatchPanel({ submitting, notes, onNotes, dispatchNumber, onDispatch,
         <div>
           <p className="text-sm font-semibold text-indigo-800 dark:text-indigo-300">Calidad Aprobada - Listo para Despacho</p>
           <p className="text-xs text-indigo-700 dark:text-indigo-300 mt-0.5 leading-relaxed">
-            Los materiales pasaron el control de calidad. Registre el despacho al almacen de obra
-            con la guia de despacho correspondiente.
+            Los materiales pasaron el control de calidad. Registre el despacho al almacén de obra
+            con la guía de despacho correspondiente.
           </p>
         </div>
       </div>
+
+      <DispatchTransferNotice name={transferTo} />
 
       <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6 space-y-4">
         <h2 className="text-sm font-semibold text-gray-700">Datos de Despacho</h2>
@@ -454,7 +458,7 @@ function DispatchPanel({ submitting, notes, onNotes, dispatchNumber, onDispatch,
         <NotesField
           value={notes}
           onChange={onNotes}
-          placeholder="Transportista, vehiculo, observaciones de carga..."
+          placeholder="Transportista, vehículo, observaciones de carga..."
         />
 
         <button
@@ -464,7 +468,7 @@ function DispatchPanel({ submitting, notes, onNotes, dispatchNumber, onDispatch,
           className="w-full inline-flex items-center justify-center gap-2 px-4 py-3.5 bg-blue-600 text-white text-base font-bold rounded-xl hover:bg-blue-700 hover:shadow-lg transition-all duration-200 disabled:opacity-50 shadow-md"
         >
           <Truck size={20} />
-          {submitting ? 'Procesando...' : 'Despachar a Almacen de Obra'}
+          {submitting ? 'Procesando...' : 'Despachar al almacén de obra'}
         </button>
 
         {!dispatchNumber.trim() && (
@@ -494,6 +498,8 @@ function SiteReceptionPanel({ req, items, submitting, notes, onNotes, onAction }
           </p>
         </div>
       </div>
+
+      <PendingSiteReception transfers={req?.site_transfers} />
 
       {/* Items to deliver */}
       <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
@@ -556,14 +562,14 @@ function DeliveredPanel({ navigate }) {
       <CheckCircle2 size={44} className="text-green-500" />
       <p className="text-base font-bold text-green-800 dark:text-green-300">Materiales entregados exitosamente</p>
       <p className="text-sm text-green-700 dark:text-green-300 max-w-xs leading-relaxed">
-        La entrega ha sido confirmada y los registros del almacen de obra han sido actualizados.
+        La entrega ha sido confirmada. Se registró la recepción en obra del requerimiento.
       </p>
       <button
         type="button"
         onClick={() => navigate('/rq/warehouse')}
         className="mt-2 inline-flex items-center gap-2 px-5 py-2.5 bg-green-600 text-white text-sm font-semibold rounded-xl hover:bg-green-700 transition-colors"
       >
-        Volver al Panel de Almacen
+        Volver al Panel de Almacén
         <ArrowRight size={16} />
       </button>
     </div>
@@ -577,15 +583,15 @@ function QualityRejectedPanel({ navigate }) {
       <ShieldX size={44} className="text-red-400" />
       <p className="text-base font-bold text-red-800 dark:text-red-300">Materiales rechazados por calidad</p>
       <p className="text-sm text-red-700 dark:text-red-300 max-w-xs leading-relaxed">
-        Se ha generado un reclamo al proveedor. El equipo de logistica gestionara la devolucion
-        o reposicion de los materiales.
+        Se ha generado un reclamo al proveedor. El equipo de logística gestionará la devolución
+        o reposición de los materiales.
       </p>
       <button
         type="button"
         onClick={() => navigate('/rq/warehouse')}
         className="mt-2 inline-flex items-center gap-2 px-5 py-2.5 bg-red-600 text-white text-sm font-semibold rounded-xl hover:bg-red-700 transition-colors"
       >
-        Volver al Panel de Almacen
+        Volver al Panel de Almacén
         <ArrowRight size={16} />
       </button>
     </div>
@@ -680,10 +686,13 @@ export default function WarehouseActionPage() {
       setTimeout(() => navigate('/rq/warehouse'), 250);
     } catch (err) {
       console.error('Error performing action:', err);
+      const changed = destinationChange(err);
+      if (changed) setReq((prev) => ({ ...prev, delivery_destination: changed.destination }));
       const detail =
+        changed?.message ??
         err?.response?.data?.detail ??
         err?.response?.data ??
-        'Error al procesar la accion.';
+        'Error al procesar la acción.';
       const msg = typeof detail === 'string' ? detail : JSON.stringify(detail);
       setError(msg);
       showToast({ type: 'error', message: msg });
@@ -700,9 +709,9 @@ export default function WarehouseActionPage() {
   // Action handlers
   function handleReceived() {
     requestConfirm({
-      title:        'Confirmar Recepcion en Almacen',
-      message:      '¿Confirma la recepcion de los materiales en el Almacen Central? Se registrara la guia y la recepcion.',
-      confirmText:  'Sí, Registrar Recepcion',
+      title:        'Confirmar Recepción en Almacén',
+      message:      '¿Confirma la recepción de los materiales en el Almacén Central? Se registrará la guía y la recepción.',
+      confirmText:  'Sí, Registrar Recepción',
       confirmColor: 'bg-teal-600 hover:bg-teal-700',
       icon:         Package,
       onConfirm:    () => doAction(
@@ -711,15 +720,15 @@ export default function WarehouseActionPage() {
           acting_role: getActingRole(ROLES.CENTRAL_WAREHOUSE),
           comments:    `Recibido. Guia: ${guideNumber.trim()}. ${notes.trim()}`.trim(),
         },
-        'Recepcion de materiales registrada correctamente.'
+        'Recepción de materiales registrada correctamente.'
       ),
     });
   }
 
   function handleQualityApproved() {
     requestConfirm({
-      title:        'Confirmar Aprobacion de Calidad',
-      message:      '¿Confirma que los materiales pasan el control de calidad y son conformes? El requerimiento avanzara a despacho.',
+      title:        'Confirmar Aprobación de Calidad',
+      message:      '¿Confirma que los materiales pasan el control de calidad y son conformes? El requerimiento avanzará a despacho.',
       confirmText:  'Sí, Aprobar Calidad',
       confirmColor: 'bg-green-600 hover:bg-green-700',
       icon:         ShieldCheck,
@@ -737,7 +746,7 @@ export default function WarehouseActionPage() {
   function handleQualityRejected() {
     requestConfirm({
       title:        'Confirmar Rechazo de Calidad',
-      message:      '¿Confirma que los materiales no pasan el control de calidad? Se generara un reclamo al proveedor.',
+      message:      '¿Confirma que los materiales no pasan el control de calidad? Se generará un reclamo al proveedor.',
       confirmText:  'Sí, Rechazar',
       confirmColor: 'bg-red-600 hover:bg-red-700',
       icon:         ShieldX,
@@ -755,7 +764,9 @@ export default function WarehouseActionPage() {
   function handleDispatched() {
     requestConfirm({
       title:        'Confirmar Despacho a Obra',
-      message:      '¿Confirma el despacho de los materiales al almacen de obra? Se registrara la guia de despacho.',
+      message:      deliveryDestinationName(req)
+        ? `¿Confirma el despacho de los materiales al almacén de obra? ${dispatchByTransferText(deliveryDestinationName(req))}`
+        : '¿Confirma el despacho de los materiales al almacén de obra? Se registrará la guía de despacho.',
       confirmText:  'Sí, Despachar',
       confirmColor: 'bg-blue-600 hover:bg-blue-700',
       icon:         SendHorizonal,
@@ -764,16 +775,17 @@ export default function WarehouseActionPage() {
           action:      'DISPATCHED',
           acting_role: getActingRole(ROLES.CENTRAL_WAREHOUSE),
           comments:    `Despachado. Guia: ${dispatchNumber.trim()}. ${notes.trim()}`.trim(),
+          ...expectedDestinationMode(req),
         },
-        'Despacho a almacen de obra registrado correctamente.'
+        'Despacho al almacén de obra registrado correctamente.'
       ),
     });
   }
 
   function handleSiteReceived() {
     requestConfirm({
-      title:        'Confirmar Recepcion en Obra',
-      message:      '¿Confirma la recepcion de los materiales en el almacen de obra? Esta accion completara la entrega del requerimiento.',
+      title:        'Confirmar Recepción en Obra',
+      message:      '¿Confirma la recepción de los materiales en el almacén de obra? Esta acción completará la entrega del requerimiento.',
       confirmText:  'Sí, Confirmar Entrega',
       confirmColor: 'bg-teal-600 hover:bg-teal-700',
       icon:         CheckCircle2,
@@ -781,9 +793,9 @@ export default function WarehouseActionPage() {
         {
           action:      'WAREHOUSE_RECORDS_UPDATED',
           acting_role: getActingRole(ROLES.SITE_WAREHOUSE),
-          comments:    notes.trim() || 'Recibido en obra y registrado en almacen de obra.',
+          comments:    notes.trim() || 'Se registró la recepción en obra del requerimiento.',
         },
-        'Recepcion en obra confirmada. Entrega completada.'
+        'Recepción en obra confirmada. Entrega completada.'
       ),
     });
   }
@@ -801,7 +813,7 @@ export default function WarehouseActionPage() {
           onClick={() => navigate('/rq/warehouse')}
           className="mt-4 text-sm text-blue-600 dark:text-blue-400 hover:underline"
         >
-          Volver al Panel de Almacen
+          Volver al Panel de Almacén
         </button>
       </div>
     );
@@ -843,6 +855,7 @@ export default function WarehouseActionPage() {
       case STATUS.QUALITY_APPROVED:
         return (
           <DispatchPanel
+            transferTo={deliveryDestinationName(req)}
             submitting={submitting}
             notes={notes}
             onNotes={setNotes}
@@ -881,7 +894,7 @@ export default function WarehouseActionPage() {
               onClick={() => navigate('/rq/warehouse')}
               className="mt-4 text-sm text-blue-600 dark:text-blue-400 hover:underline"
             >
-              Volver al Panel de Almacen
+              Volver al Panel de Almacén
             </button>
           </div>
         );
@@ -897,7 +910,7 @@ export default function WarehouseActionPage() {
         className="inline-flex items-center gap-1.5 text-sm text-gray-500 hover:text-gray-700 transition-colors"
       >
         <ArrowLeft size={16} />
-        Panel de Almacen
+        Panel de Almacén
       </button>
 
       {/* Error banner */}
@@ -905,7 +918,7 @@ export default function WarehouseActionPage() {
         <div className="flex items-start gap-3 p-4 bg-red-50 dark:bg-red-500/10 border border-red-300 dark:border-red-500/30 rounded-xl">
           <AlertCircle size={18} className="text-red-500 shrink-0 mt-0.5" />
           <div className="min-w-0">
-            <p className="text-sm font-semibold text-red-700 dark:text-red-300">Error al procesar la accion</p>
+            <p className="text-sm font-semibold text-red-700 dark:text-red-300">Error al procesar la acción</p>
             <p className="text-sm text-red-600 dark:text-red-400 mt-0.5">{error}</p>
           </div>
           <button
@@ -922,7 +935,7 @@ export default function WarehouseActionPage() {
         <div>
           <h1 className="text-3xl font-extrabold text-gray-900 flex items-center gap-2">
             <Warehouse size={26} className="text-teal-600 dark:text-teal-400" />
-            Gestion de Almacen
+            Gestión de Almacén
           </h1>
           <p className="text-sm text-gray-500 mt-0.5">
             <span className="font-mono font-semibold text-teal-700 dark:text-teal-300">{rqNumber}</span>
@@ -945,7 +958,7 @@ export default function WarehouseActionPage() {
           {/* Info card */}
           <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6">
             <h2 className="text-base font-semibold text-gray-800 mb-4">
-              Informacion del Requerimiento
+              Información del Requerimiento
             </h2>
             <InfoRow
               icon={Building2}

@@ -29,6 +29,38 @@ export const RESOLUTIONS = [
 
 export const resolutionLabel = (value) => RESOLUTIONS.find((r) => r.value === value)?.label ?? value ?? '';
 
+/** SYSPCC-048: almacén de obra al que viaja la entrega de un RQ, o '' si es consumo directo. */
+export const deliveryDestinationName = (picking) => {
+  const destination = picking?.delivery_destination;
+  return destination?.mode === 'TRANSFER' ? destination.warehouse?.name || 'almacén de obra' : '';
+};
+
+/** Aviso del despacho automático del flujo cuando la obra recibe por traslado. */
+export const dispatchByTransferText = (name) =>
+  `Lo que se despache del Almacén Central viajará como traslado hacia el almacén «${name}». El almacenero de obra deberá confirmar la recepción.`;
+
+/** Lo que se envía al registrar: el modo que el usuario vio en pantalla (si el servidor lo informó). */
+export const expectedDestinationMode = (source) => {
+  const mode = source?.delivery_destination?.mode;
+  return mode ? { expected_destination_mode: mode } : {};
+};
+
+/**
+ * 409 `DELIVERY_DESTINATION_CHANGED` (no se registró nada): el destino actual y qué decir, o `null`.
+ */
+export function destinationChange(err) {
+  const data = err?.response?.data;
+  if (data?.code !== 'DELIVERY_DESTINATION_CHANGED' || !data.delivery_destination) return null;
+  const destination = data.delivery_destination;
+  const name = deliveryDestinationName({ delivery_destination: destination });
+  const now = name
+    ? `Ahora esta entrega viajará como traslado hacia el almacén «${name}»`
+    : 'Ahora esta entrega se registrará como consumo del Almacén Central';
+  return { destination, message: `No se registró nada. ${now}. Confirme de nuevo.` };
+}
+
+export const deliveryTransferName = (transfer) => transfer?.destination?.name || 'el almacén de obra';
+
 /** Fecha y hora de Lima (`dd/mm/aaaa HH:MM`) de una marca ISO del servidor. */
 export function formatDateTime(iso) {
   const date = new Date(iso ?? '');
@@ -81,6 +113,7 @@ const TRANSFER_ERRORS = {
 /** El traslado cambió en el servidor: hay que volver a cargarlo. */
 export const STALE_CODES = new Set([
   'TRANSFER_NOT_IN_TRANSIT', 'DIFFERENCE_ALREADY_RESOLVED', 'TRANSFER_HAS_NO_DIFFERENCE', 'TRANSFER_LINES_MISMATCH',
+  'TRANSFER_LINKED_TO_REQUEST',
 ]);
 
 export const transferErrorCode = (err) => {

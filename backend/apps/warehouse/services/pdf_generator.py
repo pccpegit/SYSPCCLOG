@@ -404,12 +404,19 @@ def generate_transfer_guide_pdf(transfer) -> bytes:
     ]))
     elements += [title, Spacer(1, 5 * mm)]
 
-    info = Table([
+    info_rows = [
         [_field('Almacén de origen', transfer.origin.name, styles),
          _field('Almacén de destino', transfer.destination.name, styles)],
         [_field('Fecha de envío', operational_date_label(group.movement_date), styles),
          _field('Registrado por', transfer.created_by.get_full_name(), styles)],
-    ], colWidths=[doc.width * 0.5] * 2)
+    ]
+    if transfer.request_id:     # SYSPCC-048: it is also the guide of the delivery
+        rq = transfer.request
+        info_rows.append([
+            _field('N° de requerimiento', rq.rq_number, styles),
+            _field('Solicitado por', rq.requested_by.get_full_name(), styles),
+        ])
+    info = Table(info_rows, colWidths=[doc.width * 0.5] * 2)
     info.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'TOP')]))
     elements += [info, Spacer(1, 5 * mm)]
 

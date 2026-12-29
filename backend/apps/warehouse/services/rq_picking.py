@@ -13,8 +13,9 @@ from decimal import Decimal
 
 from django.db.models import OuterRef, Subquery
 
-from apps.core.enums import RQStatusChoices
+from apps.core.enums import RQStatusChoices, TransferStatusChoices
 from apps.warehouse.services.dispatch_totals import net_dispatched_by_item
+from apps.warehouse.services.request_deliveries import delivery_destination_data
 from apps.warehouse.services.rq_fulfillment import (
     DELIVERABLE_STATUSES,
     deliver_roles,
@@ -77,8 +78,17 @@ def _product(item):
     }
 
 
+def _covers(reversal, dispatch) -> bool:
+    """Whether ``reversal`` annuls every line of ``dispatch``."""
+    back = {line.request_item_id: line.quantity_dispatched for line in reversal.items.all()}
+    return all(
+        back.get(line.request_item_id, _ZERO) >= line.quantity_dispatched
+        for line in dispatch.items.all()
+    )
+
+
 def _deliveries(request_obj, *, can_reverse_role: bool, reversible_state: bool) -> list:
-    from apps.warehouse.models import InventoryMovement, WarehouseDispatch
+    from apps.warehouse.models import InventoryMovement, WarehouseDispatch, WarehouseTransfer
 
     # SYSPCC-041: first line of the vale (the "Imprimir vale" screen is addressed by a movement id);
     # one correlated subquery in the same query, no per-delivery lookups.
@@ -94,12 +104,20 @@ def _deliveries(request_obj, *, can_reverse_role: bool, reversible_state: bool) 
         .prefetch_related('items__request_item')
         .order_by('pk')
     )
-    reversed_by = {d.reverses_id: d.pk for d in dispatches if d.reverses_id}
+    reversals = {d.reverses_id: d for d in dispatches if d.reverses_id}
+    travelled = {
+        transfer.out_group_id: transfer
+        for transfer in WarehouseTransfer.objects.filter(request=request_obj)
+    }
     rows = []
     for dispatch in dispatches:
         is_reversal = dispatch.reverses_id is not None
-        reversal_id = reversed_by.get(dispatch.pk)
+        reversal = reversals.get(dispatch.pk)
         group = dispatch.movement_group
+        # A settled difference leaves a partial reversal: the delivery is not annulled, but it
+        # cannot be reversed again.
+        annulled = reversal is not None and _covers(reversal, dispatch)
+        transfer = travelled.get(dispatch.movement_group_id)
         rows.append({
             'id': dispatch.pk,
             'dispatch_number': dispatch.dispatch_number,
@@ -111,11 +129,18 @@ def _deliveries(request_obj, *, can_reverse_role: bool, reversible_state: bool) 
             'dispatched_by': dispatch.dispatched_by.get_full_name() or dispatch.dispatched_by.username,
             'is_reversal': is_reversal,
             'reverses': dispatch.reverses_id,
-            'reversed_by': reversal_id,
+            'reversed_by': reversal.pk if annulled else None,
+            'transfer': None if transfer is None else {
+                'id': transfer.pk,
+                'transfer_number': transfer.transfer_number,
+                'status': transfer.status,
+                'status_display': transfer.get_status_display(),
+            },
             'notes': dispatch.notes,
             'can_reverse': (
                 can_reverse_role and reversible_state and not is_reversal
-                and reversal_id is None and group is not None
+                and reversal is None and group is not None
+                and (transfer is None or transfer.status == TransferStatusChoices.IN_TRANSIT)
             ),
             'lines': [
                 {
@@ -199,6 +224,7 @@ def build_picking(request_obj, user) -> dict:
             'can_deliver': can_deliver_now,
             'can_reverse': can_reverse_role and reversible_state,
         },
+        'delivery_destination': delivery_destination_data(request_obj),
         'items': rows,
         'summary': summary,
         'deliveries': _deliveries(

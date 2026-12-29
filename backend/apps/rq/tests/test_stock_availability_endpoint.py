@@ -39,6 +39,7 @@ ROW_KEYS = {
     'item_id', 'line_number', 'description', 'unit', 'requested', 'inventory_item',
     'product_unit', 'unit_mismatch', 'link_status', 'link_confirmed', 'available_central',
     'committed_other_requests', 'committed_earlier_lines', 'available_net', 'shortfall', 'coverage',
+    'project_warehouse_stock',     # SYSPCC-048, informative
 }
 
 

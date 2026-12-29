@@ -14,6 +14,10 @@ from rest_framework import serializers
 from apps.rq.models import Request, RequestItem
 from apps.core.enums import OFICINA_CENTRAL_FRENTE, ItemSourceChoices, RoleChoices
 from apps.core.serializers.user import UserListSerializer
+from apps.warehouse.services.request_deliveries import (
+    delivery_destination_data,
+    site_transfers,
+)
 from apps.rq.services.request_items import log_proposed_catalog_links
 from apps.rq.services.request_submission import (
     MAX_REQUEST_ITEMS as _SUBMISSION_MAX_ITEMS,
@@ -401,6 +405,8 @@ class RequestDetailSerializer(serializers.ModelSerializer):
     """Full detail serializer with nested items."""
 
     items = RequestItemSerializer(many=True, read_only=True)
+    site_transfers = serializers.SerializerMethodField()
+    delivery_destination = serializers.SerializerMethodField()
     requested_by_detail = UserListSerializer(source='requested_by', read_only=True)
     requested_by_name = serializers.CharField(source='requested_by.get_full_name', read_only=True)
     flow_display = serializers.CharField(source='get_flow_display', read_only=True)
@@ -462,12 +468,29 @@ class RequestDetailSerializer(serializers.ModelSerializer):
             'is_terminal',
             'total_items_cost',
             'items',
+            'site_transfers',
+            'delivery_destination',
             'created_at',
             'updated_at',
         ]
         # FIX-17: requested_by must not be writable via the API to prevent
         # request ownership spoofing.
         read_only_fields = ['rq_number', 'status', 'current_step', 'requested_by', 'created_at', 'updated_at']
+
+    def get_delivery_destination(self, obj) -> dict:
+        """SYSPCC-048: same shape and same decision as the picking list."""
+        return delivery_destination_data(obj)
+
+    def get_site_transfers(self, obj) -> list:
+        """SYSPCC-048: transfers to the warehouse of the project (read only, no stock data)."""
+        moment = serializers.DateTimeField().to_representation
+        return [
+            row | {
+                'sent_at': moment(row['sent_at']),
+                'received_at': moment(row['received_at']) if row['received_at'] else None,
+            }
+            for row in site_transfers(obj)
+        ]
 
 
 class RequestCreateSerializer(serializers.ModelSerializer):

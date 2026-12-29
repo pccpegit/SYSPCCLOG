@@ -9,6 +9,7 @@ import useFileDownload from '../../hooks/useFileDownload';
 import ReceiveForm from '../../components/almacen/transfers/ReceiveForm';
 import { CancelDialog, ResolveDialog } from '../../components/almacen/transfers/TransferDialogs';
 import TransferStatusChip from '../../components/almacen/transfers/TransferStatusChip';
+import TransferRequest from '../../components/almacen/transfers/TransferRequest';
 import { Banner, Card, ErrorBlock, LoadingBlock } from '../../components/almacen/ui';
 import { btnDanger, btnPrimary, btnSecondary, thCls } from '../../components/almacen/uiStyles';
 import { useAuth } from '../../context/useAuth';
@@ -112,6 +113,19 @@ function ItemsTable({ transfer }) {
   );
 }
 
+/** SYSPCC-048: qué pasó en el requerimiento al conciliar (solo traslados ligados y conciliados). */
+function RequestOutcome({ transfer }) {
+  if (transfer.request_delivery_adjusted == null) return null;
+  const unchanged = !transfer.request_delivery_adjusted && transfer.difference?.resolution === 'RETURN_TO_ORIGIN';
+  return (
+    <Banner tone={unchanged ? 'amber' : 'blue'} live>
+      {unchanged
+        ? 'El stock volvió al Almacén Central, pero el requerimiento ya no admite cambios en sus entregas y sigue mostrando la cantidad original.'
+        : transfer.request_delivery_message}
+    </Banner>
+  );
+}
+
 export default function TrasladoDetallePage() {
   const { id } = useParams();
   return <TransferDetail key={id} id={id} />;
@@ -206,6 +220,7 @@ function TransferDetail({ id }) {
     <div className="space-y-5 max-w-5xl mx-auto">
       {back}
       {notice && <Banner tone="amber" live="assertive">{notice}</Banner>}
+      <RequestOutcome transfer={transfer} />
 
       <Card className="p-5 sm:p-6 space-y-3">
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -221,6 +236,17 @@ function TransferDetail({ id }) {
           <div><dt className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Origen</dt><dd className="text-sm font-medium text-gray-900">{transfer.origin.name}</dd></div>
           <div><dt className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Destino</dt><dd className="text-sm font-medium text-gray-900">{transfer.destination.name}</dd></div>
         </dl>
+        {transfer.request && (
+          <div className="space-y-1">
+            <TransferRequest request={transfer.request} highlight />
+            <Link
+              to={`/almacen/traslados?tab=historial&request=${transfer.request.id}`}
+              className="flex w-fit min-h-11 items-center text-xs text-gray-600 underline"
+            >
+              Ver todos los traslados de este requerimiento
+            </Link>
+          </div>
+        )}
         <div className="flex flex-wrap gap-3 pt-2">
           {transfer.can_receive && !receiving && (
             <button ref={receiveButtonRef} type="button" onClick={() => setMode('receive')} className={btnPrimary}>
@@ -240,12 +266,20 @@ function TransferDetail({ id }) {
           >
             <Download size={16} aria-hidden="true" /> Descargar guía (PDF)
           </button>
-          {transfer.can_cancel && !receiving && (
+          {transfer.can_cancel && !transfer.request && !receiving && (
             <button type="button" onClick={() => setMode('cancel')} className={`${btnDanger} sm:ml-auto`}>
               <Ban size={16} aria-hidden="true" /> Anular traslado
             </button>
           )}
         </div>
+        {transfer.request && transfer.status === 'IN_TRANSIT' && (
+          <Banner tone="blue">
+            Este traslado es la entrega del requerimiento {transfer.request.request_number} y no se anula desde Traslados.
+            Si el requerimiento todavía admite anular entregas, el Almacén Central o el Jefe de Logística pueden
+            anularla en Picking y entrega. Si ya no, el almacén de obra debe recibir el traslado indicando lo que
+            llegó (aunque sea cero) y Logística conciliará la diferencia.
+          </Banner>
+        )}
         {needsAnotherPerson && (
           <Banner tone="blue">Debe conciliarla otra persona de Logística: usted envió o recibió este traslado.</Banner>
         )}

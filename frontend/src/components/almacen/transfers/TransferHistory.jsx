@@ -4,12 +4,12 @@ import { Search } from 'lucide-react';
 import { useActiveWarehouse } from '../../../context/useActiveWarehouse';
 import { TRANSFER_STATUS } from '../../../utils/transfers';
 import { compact } from '../../../utils/almacen';
-import { Card, EmptyBlock } from '../ui';
+import { Banner, Card, EmptyBlock } from '../ui';
 import { TOUCH_TEXT, btnSecondary, inputCls } from '../uiStyles';
 import TransferList from './TransferList';
 import ExportTransfersButton from './ExportTransfersButton';
 
-const EMPTY = { status: '', direction: '', date_from: '', date_to: '', search: '' };
+const EMPTY = { status: '', direction: '', date_from: '', date_to: '', search: '', request: '' };
 const labelCls = 'block text-xs font-semibold text-gray-600 mb-1.5 font-display';
 
 /** Historial de todos los traslados del alcance, con filtros. */
@@ -35,6 +35,7 @@ export default function TransferHistory() {
 
   return (
     <div className="space-y-4">
+      {filters.request && <Banner tone="blue">Se muestran solo los traslados de un requerimiento.</Banner>}
       <Card className="p-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
           <div className="sm:col-span-2 lg:col-span-5">

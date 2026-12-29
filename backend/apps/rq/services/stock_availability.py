@@ -40,6 +40,7 @@ from apps.rq.services.request_catalog import central_pool_available
 from apps.rq.services.units import units_equivalent
 from apps.warehouse.models import WarehouseDispatchItem, WarehouseReceiptItem
 from apps.warehouse.services.dispatch_totals import net_dispatched_expression
+from apps.warehouse.services.request_deliveries import project_stock
 
 _ZERO = Decimal('0')
 _QUANTITY_FIELD = DecimalField(max_digits=14, decimal_places=3)
@@ -212,6 +213,8 @@ def build_stock_availability(request_obj) -> dict:
     inventory_ids = {item.inventory_item_id for item in items if item.inventory_item_id}
     pool = central_pool_available(inventory_ids)
     committed = committed_to_other_requests(inventory_ids, exclude_request_id=request_obj.pk)
+    # SYSPCC-048: informative, never part of `coverage` (None: no active project warehouse).
+    on_site = project_stock(request_obj.project_id, inventory_ids)
     # What each product still has free for the NEXT line of this request, after the
     # other requests and the lines already served.
     left_for_next_line = {
@@ -249,6 +252,7 @@ def build_stock_availability(request_obj) -> dict:
             'available_net': None,
             'shortfall': None,
             'coverage': None,
+            'project_warehouse_stock': None,
         }
 
         if item.inventory_item_id:
@@ -284,6 +288,9 @@ def build_stock_availability(request_obj) -> dict:
                 'available_net': available_net,
                 'shortfall': shortfall,
                 'coverage': coverage,
+                'project_warehouse_stock': (
+                    None if on_site is None else on_site.get(inventory.pk, _ZERO)
+                ),
             })
             summary[coverage.lower()] += 1
         elif item.is_off_catalog:

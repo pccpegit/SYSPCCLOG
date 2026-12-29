@@ -22,19 +22,25 @@ from apps.warehouse.services.scope import find_legacy_warehouse, resolve_legacy_
 
 @admin.register(Warehouse)
 class WarehouseAdmin(admin.ModelAdmin):
-    list_display = ['code', 'name', 'kind', 'project', 'department', 'is_active']
-    list_filter = ['kind', 'is_active']
+    list_display = [
+        'code', 'name', 'kind', 'project', 'department', 'is_active', 'receives_request_deliveries',
+    ]
+    list_filter = ['kind', 'is_active', 'receives_request_deliveries']
     search_fields = ['code', 'name']
 
     def get_readonly_fields(self, request, obj=None):
         # What the warehouse IS is typed once on creation: changing it would move its stock to
         # another project, or make the Central pool disappear for the requests.
+        # Only the Logistics Chief changes the delivery switch, through the API (SYSPCC-048).
         if obj is None:
             return []
-        fields = ['code', 'kind', 'project', 'department']
+        fields = ['code', 'kind', 'project', 'department', 'receives_request_deliveries']
         if obj.kind == WarehouseKindChoices.CENTRAL:
             fields.append('is_active')
         return fields
+
+    def get_exclude(self, request, obj=None):
+        return ['receives_request_deliveries'] if obj is None else None
 
     def has_add_permission(self, request):
         # Warehouses are created by the migration and by ``resolve_legacy_warehouse``, which own

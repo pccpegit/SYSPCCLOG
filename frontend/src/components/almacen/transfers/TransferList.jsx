@@ -7,6 +7,7 @@ import { formatISODate, formatQty } from '../../../utils/almacen';
 import { Card, EmptyBlock, ErrorBlock, LoadingBlock, Pagination } from '../ui';
 import { btnPrimary, btnSecondary, thCls } from '../uiStyles';
 import TransferStatusChip from './TransferStatusChip';
+import TransferRequest from './TransferRequest';
 
 const PAGE_SIZE = 25;
 
@@ -83,6 +84,7 @@ export default function TransferList({
                     <td className="px-4 py-3 min-w-[12rem] text-gray-800">
                       <span className="block">Desde: {t.origin?.name}</span>
                       <span className="block text-xs text-gray-600">Hacia: {t.destination?.name}</span>
+                      <TransferRequest request={t.request} highlight={receive} />
                     </td>
                     <td className="px-4 py-3 whitespace-nowrap text-xs text-gray-700">{formatISODate(t.movement_date) || '—'}</td>
                     <td className="px-4 py-3 text-right tabular-nums hidden md:table-cell">{formatQty(t.items_count)}</td>

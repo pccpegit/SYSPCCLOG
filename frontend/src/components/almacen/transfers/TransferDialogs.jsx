@@ -152,6 +152,13 @@ export function ResolveDialog({ transfer, onClose, onDone, onStale }) {
           ))}
           {errors.action && <p id="resolve-action-error" className="text-xs font-medium text-red-600 dark:text-red-400">{errors.action}</p>}
         </fieldset>
+        {transfer.request && action && (
+          <Banner tone="blue" live>
+            {action === 'RETURN_TO_ORIGIN'
+              ? `Lo que faltó se descontará de lo entregado al requerimiento ${transfer.request.request_number} y podrá volver a entregarse, siempre que el requerimiento todavía admita cambios en sus entregas. Si no, seguirá figurando como entregado.`
+              : `El requerimiento ${transfer.request.request_number} seguirá contando como entregado lo que faltó.`}
+          </Banner>
+        )}
         <Field label="Nota" required error={errors.note}>
           <textarea rows={3} maxLength={NOTE_MAX_LENGTH} value={note} onChange={(e) => { setNote(e.target.value); setErrors((p) => ({ ...p, note: undefined })); }} className={`${inputCls(!!errors.note)} ${TOUCH_TEXT} resize-none`} />
         </Field>

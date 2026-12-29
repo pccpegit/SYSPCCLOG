@@ -73,7 +73,9 @@ def test_warehouses_list_pagination_matches_the_screen_page_size(world):
     second = ok(world['chief'].get(API + 'warehouses/', {'page': 2}))
     assert len(second['results']) == 3 and second['next'] is None
     assert first['results'][0]['kind'] == 'CENTRAL'
-    assert set(first['results'][1]) == SCOPE_KEYS | {'items_with_stock', 'created_at'}
+    assert set(first['results'][1]) == SCOPE_KEYS | {
+        'items_with_stock', 'created_at', 'receives_request_deliveries',
+    }
 
 
 def test_warehouse_administration_calls(world):

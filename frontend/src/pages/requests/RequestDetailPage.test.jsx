@@ -129,3 +129,22 @@ describe('RequestDetailPage — área, fuente y vínculo por ítem (SYSPCC-026)'
     expect(await screen.findByText('Requerimiento no encontrado')).toBeInTheDocument();
   });
 });
+
+describe('RequestDetailPage — traslados al almacén de obra (SYSPCC-048)', () => {
+  it('los muestra cuando el detalle trae site_transfers', async () => {
+    requestsApi.getRequest.mockResolvedValue({ data: buildRequest({ site_transfers: [{
+      id: 55, transfer_number: 'TR-2026-000055', guide_number: 'GR-2026-000042', status: 'IN_TRANSIT',
+      status_display: 'En tránsito', destination_name: 'Obra Alfa', sent_at: '2026-12-29T10:00:00-05:00',
+      received_at: null, has_difference: false,
+    }] }) });
+    renderPage();
+    expect(await screen.findByRole('region', { name: 'Traslados al almacén de obra' })).toHaveTextContent('TR-2026-000055');
+  });
+
+  it('con la lista vacía no muestra la sección', async () => {
+    requestsApi.getRequest.mockResolvedValue({ data: buildRequest({ site_transfers: [] }) });
+    renderPage();
+    await screen.findByText('Área del RQ:');
+    expect(screen.queryByText('Traslados al almacén de obra')).not.toBeInTheDocument();
+  });
+});

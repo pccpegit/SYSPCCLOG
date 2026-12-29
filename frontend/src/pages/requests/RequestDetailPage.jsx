@@ -25,6 +25,7 @@ import PriorityBadge from '../../components/ui/PriorityBadge';
 import LifecycleBar from '../../components/requests/LifecycleBar';
 import ApprovalChain from '../../components/requests/ApprovalChain';
 import ItemTrackingSection from '../../components/requestMaster/ItemTrackingSection';
+import SiteTransfersSection from '../../components/requests/SiteTransfersSection';
 import { describeItemLink, itemSourceLabel, requestingAreaLabel } from '../../data/requestCapture';
 
 // ---------------------------------------------------------------------------
@@ -1046,6 +1047,9 @@ export default function RequestDetailPage() {
 
         </div>
       </div>
+
+      {/* SYSPCC-048 — traslados del almacén ligados a este requerimiento */}
+      <SiteTransfersSection transfers={req.site_transfers} />
 
       {/* SYSPCC-030 — seguimiento por ítem (Master de RQ) */}
       <ItemTrackingSection requestId={req.id} />

@@ -40,7 +40,10 @@ class TransferLink:
 
     def describe(self) -> str:
         """``Traslado enviado TR-2026-000012 · Hacia: Almacén de Obra – X``."""
-        return f'{self.label} {self.transfer.transfer_number} · {self.direction}'
+        text = f'{self.label} {self.transfer.transfer_number} · {self.direction}'
+        if self.transfer.request_id:
+            text += f' · RQ {self.transfer.request.rq_number}'
+        return text
 
 
 def links_for_groups(group_ids) -> dict:
@@ -52,7 +55,9 @@ def links_for_groups(group_ids) -> dict:
     for relation, *_rest in _ROLES:
         query |= Q(**{f'{relation}_id__in': ids})
     links = {}
-    for transfer in WarehouseTransfer.objects.filter(query).select_related('origin', 'destination'):
+    for transfer in WarehouseTransfer.objects.filter(query).select_related(
+        'origin', 'destination', 'request',
+    ):
         for relation, kind, label, side in _ROLES:
             group_id = getattr(transfer, f'{relation}_id')
             if group_id in ids:

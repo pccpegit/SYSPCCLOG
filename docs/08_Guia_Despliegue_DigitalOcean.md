@@ -848,6 +848,57 @@ Con los traslados, Logística puede repartir el stock del almacén histórico (`
 
 Con la imagen anterior, los traslados no se ven ni se pueden recibir o anular hasta volver a desplegar la versión nueva; el stock ya movido se conserva. Antes del rollback, si se puede, cierra los traslados en tránsito (consulta A). La versión anterior tampoco impide desactivar un almacén con traslados en tránsito: no desactives almacenes mientras tanto.
 
+### Multi-almacén, etapa 6: despachos de requerimientos al almacén de obra (SYSPCC-048)
+
+Aplica a la primera release que lleve SYSPCC-048 a `main`. Si la release incluye etapas anteriores, haz sus pasos (arriba). No hay variables de entorno ni dependencias nuevas.
+
+#### 1. Durante: predeploy
+
+El job `migrate` aplica `warehouse.0018`, que solo añade la columna `warehouses.receives_request_deliveries` con valor por defecto `false` **en la base**: la versión anterior sigue funcionando y puede crear almacenes mientras se cambian los contenedores. **No enciendas el interruptor hasta que el despliegue esté en `ACTIVE`** y los usuarios del almacén hayan recargado la página (F5). Desplegar no cambia ningún requerimiento: la función nace apagada.
+
+#### 2. Después: activar obra por obra
+
+Encenderlo es una decisión de operación, no parte del despliegue. Empieza por **una** obra y suma las siguientes cuando la primera reciba sin atrasos. Antes de encender en una obra:
+
+1. Su almacén de obra está creado y activo (`/almacen/almacenes`).
+2. Hay al menos un almacenero de obra con ese proyecto asignado en `/sistema`, y sabe recibir en «Traslados» › «Por recibir»: contar lo que llegó, escribir la nota si llegó menos y descargar la guía.
+3. Hay al menos dos personas activas con rol Jefe o Supervisor Logístico: quien registró la entrega o recibió el traslado no puede conciliar la diferencia.
+4. El Almacén Central sabe que una entrega ya recibida en obra no se puede anular.
+5. Logística sabe cómo se envía una reposición tras un reclamo al proveedor: si la obra ya recibió la entrega original, la reposición no sale contra el mismo requerimiento (su saldo por entregar es cero y la entrega original ya no se anula); se envía a la obra con un traslado normal desde «Traslados» › «Enviar», anotando el número del requerimiento en la nota.
+
+Luego, el Jefe Logístico activa «Recibir aquí los despachos de requerimientos» en el almacén de esa obra. Solo afecta a las entregas siguientes de requerimientos de Operaciones.
+
+#### 3. Los primeros días: qué revisar
+
+Con la sesión `psql` de solo lectura del paso 1 de la etapa 1 (incluye abrir y retirar el acceso al cluster):
+
+```sql
+-- Traslados de requerimientos sin cerrar: en tránsito o con diferencia por conciliar
+SELECT 'TR-' || EXTRACT(YEAR FROM t.created_at AT TIME ZONE 'America/Lima')::int || '-' || lpad(t.id::text, 6, '0') AS traslado,
+       r.rq_number, r.status AS estado_rq, d.name AS almacen_obra, t.status AS estado_traslado,
+       t.created_at AS enviado, t.reception_date AS recibido,
+       SUM(i.quantity_sent) AS enviadas,
+       SUM(i.quantity_sent - i.quantity_received) AS faltantes
+FROM warehouse_transfers t
+JOIN requests r ON r.id = t.request_id
+JOIN warehouses d ON d.id = t.destination_id
+JOIN warehouse_transfer_items i ON i.transfer_id = t.id
+WHERE t.status = 'IN_TRANSIT'
+   OR (t.status = 'RECEIVED_WITH_DIFFERENCE' AND t.resolution = '')
+GROUP BY t.id, r.rq_number, r.status, d.name
+ORDER BY t.created_at;
+```
+
+- **En tránsito con varios días de antigüedad:** la obra no está recibiendo. El flujo del requerimiento puede avanzar hasta cerrarse sin esa recepción y el material no figura en ningún almacén. Hay que recibirlo en la aplicación; si el requerimiento ya no admite anular entregas y el material no llegó, se recibe indicando cero y se concilia.
+- **Con diferencia:** Logística la concilia. «Devolver al origen» descuenta el faltante de lo entregado y deja que vuelva a entregarse **solo si el requerimiento sigue en stock o con calidad aprobada**; en otro estado (por ejemplo, ya despachado a obra) el stock vuelve al Central pero el requerimiento lo sigue contando como entregado. «Dar de baja» no cambia lo entregado. Si hay que reponer material de un requerimiento que ya no lo admite, se envía con un traslado normal.
+
+Nunca se corrige editando la base.
+
+#### 4. Volver atrás
+
+- **Apagar la función:** el Jefe Logístico desactiva el interruptor del almacén. Las entregas siguientes vuelven a ser consumo directo; los traslados ya creados no cambian y se reciben, o se anulan anulando su entrega mientras el requerimiento lo permita. Es lo que conviene ante un problema de operación: no requiere redesplegar.
+- **Volver a la imagen anterior:** primero apaga el interruptor en todas las obras y **cierra los traslados de requerimientos** (la consulta de arriba debe quedar vacía). La versión anterior no conoce el vínculo: anular una entrega devolvería el stock al Central dejando su traslado en tránsito (al recibirlo se duplicaría), y anular el traslado dejaría el requerimiento como entregado. Además, en el Master de RQ una entrega reducida por una conciliación se vería como anulada. No reviertas la migración: la imagen anterior ignora la columna.
+
 ---
 
 ## Variantes y cambios de nivel

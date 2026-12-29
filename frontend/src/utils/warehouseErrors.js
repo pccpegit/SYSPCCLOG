@@ -13,10 +13,15 @@ export const WAREHOUSE_ERROR_MESSAGES = {
   WAREHOUSE_PROJECT_EXISTS: 'Ese proyecto ya tiene un almacén. Actualice la lista.',
   WAREHOUSE_HAS_STOCK: 'No se puede desactivar: el almacén todavía tiene stock. Primero debe quedar en cero.',
   WAREHOUSE_PROTECTED: 'El Almacén Central no se puede desactivar.',
+  // SYSPCC-047
+  WAREHOUSE_HAS_OPEN_TRANSFERS: 'No se puede desactivar: el almacén tiene traslados en tránsito. Primero deben recibirse o anularse.',
+  USE_TRANSFER_ENDPOINT: 'El material que pasa de un almacén a otro se envía y se recibe en la pantalla «Traslados».',
 };
 
 // El mismo código cubre situaciones distintas: manda la explicación del servidor.
-const SERVER_WORDED = new Set(['WAREHOUSE_FORBIDDEN', 'CATALOG_FORBIDDEN']);
+const SERVER_WORDED = new Set([
+  'WAREHOUSE_FORBIDDEN', 'CATALOG_FORBIDDEN', 'WAREHOUSE_INACTIVE', 'WAREHOUSE_HAS_STOCK', 'WAREHOUSE_NOT_FOUND', 'WAREHOUSE_HAS_OPEN_TRANSFERS', 'USE_TRANSFER_ENDPOINT',
+]);
 
 export function warehouseErrorCode(err) {
   const code = err?.response?.data?.code;

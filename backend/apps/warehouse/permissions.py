@@ -73,6 +73,14 @@ class CanManageWarehouses(_RolePermission):
     ALLOWED_ROLES = [LOGISTICS_CHIEF]
 
 
+class CanResolveTransferDifference(_RolePermission):
+    """Settle the missing quantity of a transfer (SYSPCC-047)."""
+
+    message = 'Solo el Jefe o el Supervisor Logístico pueden conciliar diferencias.'
+    code = 'WAREHOUSE_FORBIDDEN'
+    ALLOWED_ROLES = [LOGISTICS_CHIEF, LOGISTICS_SUPERVISOR]
+
+
 class OperatesCentralWarehouse(BasePermission):
     """Picking and RQ deliveries show and move Central stock (SYSPCC-045)."""
 

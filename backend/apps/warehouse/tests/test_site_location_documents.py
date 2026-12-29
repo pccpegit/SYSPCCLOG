@@ -275,7 +275,8 @@ def test_set_location_on_an_inactive_warehouse(users, stores, item):
     response = set_location(users['keeper_p1'], item, stores['obra1'], 'A')
     assert (response.status_code, response.data['code']) == (400, 'WAREHOUSE_INACTIVE')
     assert response.data['detail'] == (
-        'Este almacén está desactivado: no se puede cambiar la ubicación.'
+        'Este almacén está desactivado: no se puede cambiar la ubicación. Logística puede reactivarlo '
+        'en «Almacenes».'
     )
     assert not InventoryStock.objects.exists()
 

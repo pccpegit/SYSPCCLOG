@@ -31,3 +31,9 @@ export const WAREHOUSE_MODULE_ROLES = [
   'CENTRAL_WAREHOUSE', 'SITE_WAREHOUSE',
   'LOGISTICS_COORDINATOR', 'LOGISTICS_SUPERVISOR', 'LOGISTICS_CHIEF',
 ];
+
+/** Quién tiene el rol para conciliar (además, el servidor exige que sea otra persona). */
+export const TRANSFER_RESOLVER_ROLES = ['LOGISTICS_SUPERVISOR', 'LOGISTICS_CHIEF'];
+
+/** Roles de Logística (vista «Diferencias por conciliar»). Quién concilia lo decide `can_resolve`. */
+export const TRANSFER_LOGISTICS_ROLES = ['LOGISTICS_COORDINATOR', 'LOGISTICS_SUPERVISOR', 'LOGISTICS_CHIEF'];

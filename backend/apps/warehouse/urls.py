@@ -8,12 +8,14 @@ from apps.warehouse.views import InventoryViewSet, MovementViewSet, OneDriveView
 from apps.warehouse.views_imports import InventoryImportViewSet
 from apps.warehouse.views_personal import PersonalLookupViewSet
 from apps.warehouse.views_rq import PendingRequestDeliveryViewSet
+from apps.warehouse.views_transfers import WarehouseTransferViewSet
 from apps.warehouse.views_warehouses import ScopeView, WarehouseViewSet
 
 app_name = 'warehouse'
 
 router = DefaultRouter()
 router.register(r'warehouses', WarehouseViewSet, basename='warehouses')
+router.register(r'transfers', WarehouseTransferViewSet, basename='transfers')
 router.register(r'inventory', InventoryViewSet, basename='inventory')
 router.register(r'movements', MovementViewSet, basename='movements')
 router.register(r'onedrive', OneDriveViewSet, basename='onedrive')

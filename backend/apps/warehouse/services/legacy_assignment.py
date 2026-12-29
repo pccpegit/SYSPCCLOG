@@ -8,13 +8,14 @@ from decimal import Decimal
 from django.db import transaction
 from django.db.models import Q
 
-from apps.core.enums import WarehouseKindChoices, WarehouseOriginChoices
+from apps.core.enums import TransferStatusChoices, WarehouseKindChoices, WarehouseOriginChoices
 from apps.warehouse.models import (
     InventoryMovement,
     InventoryStock,
     MovementGroup,
     Warehouse,
     WarehouseDispatch,
+    WarehouseTransfer,
 )
 from apps.warehouse.models.inventory import MAX_STOCK_QUANTITY
 from apps.warehouse.services.scope import (
@@ -61,6 +62,16 @@ def assign_legacy_site_warehouse(project_code: str, *, dry_run: bool = False) ->
     }
     if legacy is None:
         return result
+    # An open transfer of the historical pool would give its material back to the pool after it
+    # was handed over (SYSPCC-047).
+    open_q = Q(status=TransferStatusChoices.IN_TRANSIT) | Q(
+        status=TransferStatusChoices.RECEIVED_WITH_DIFFERENCE, resolution='',
+    )
+    if WarehouseTransfer.objects.filter(open_q, Q(origin=legacy) | Q(destination=legacy)).exists():
+        raise AssignmentError(
+            'El almacén histórico tiene traslados en tránsito o con diferencias por conciliar. '
+            'Ciérrelos antes de asignarlo.'
+        )
 
     items = sorted(set(
         InventoryStock.objects.filter(stock_rows_q([legacy])).values_list('inventory_id', flat=True)

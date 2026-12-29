@@ -14,9 +14,11 @@ import {
   Warehouse,
   Settings,
   Building2,
+  Truck,
 } from 'lucide-react';
 import { useAuth } from '../../context/useAuth';
 import { useActiveWarehouse, useSiteConsult } from '../../context/useActiveWarehouse';
+import { useTransferSummary } from '../../context/transferSummary';
 import { FLOOR_TRANSFER_ROLES, IMPORT_ROLES, MANAGE_WAREHOUSE_ROLES } from '../../data/almacenRoles';
 
 // `roles` (opcional) oculta el enlace a quien no tiene ninguno de esos roles.
@@ -70,6 +72,13 @@ const NAV_ITEMS = [
     end: false,
     roles: FLOOR_TRANSFER_ROLES,
   },
+  {
+    label: 'Traslados',
+    to: '/almacen/traslados',
+    icon: Truck,
+    end: false,
+    badge: true,
+  },
   { section: 'Consultas' },
   {
     label: 'Movimientos',
@@ -122,6 +131,7 @@ export default function WarehouseSidebar({ isOpen, onClose }) {
   const { userRoles } = useAuth();
   const { isCentral, warehouses, canViewAll } = useActiveWarehouse();
   const siteConsult = useSiteConsult();
+  const incoming = Number(useTransferSummary().summary?.incoming_in_transit) || 0;
   const navItems = visibleNavItems(userRoles ?? [], { siteConsult, isCentral, hasWarehouse: warehouses.length > 0 || canViewAll });
 
   return (
@@ -200,7 +210,7 @@ export default function WarehouseSidebar({ isOpen, onClose }) {
               return (
                 <li key={item.to}>
                   <NavLink
-                    to={item.to}
+                    to={item.badge && incoming > 0 ? `${item.to}?tab=por-recibir` : item.to}
                     end={item.end}
                     onClick={onClose}
                     className={({ isActive }) =>
@@ -234,7 +244,14 @@ export default function WarehouseSidebar({ isOpen, onClose }) {
 
                         <span className="font-display truncate">{item.label}</span>
 
-                        {isActive && (
+                        {item.badge && incoming > 0 && (
+                          <span className="ml-auto min-w-6 rounded-full bg-amber-400 px-1.5 py-0.5 text-center text-[11px] font-bold tabular-nums text-gray-950">
+                            <span aria-hidden="true">{incoming}</span>
+                            <span className="sr-only">: {incoming} por recibir</span>
+                          </span>
+                        )}
+
+                        {isActive && !(item.badge && incoming > 0) && (
                           <div className={`ml-auto w-1.5 h-1.5 rounded-full ${ACCENT.dot} ${ACCENT.dotGlow}`} />
                         )}
                       </>

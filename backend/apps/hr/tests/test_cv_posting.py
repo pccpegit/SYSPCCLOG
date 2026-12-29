@@ -132,7 +132,7 @@ class TestUpload:
     @pytest.mark.parametrize('name,data,kind', [
         ('c.docx', make_docx(POSTING_TEXT), 'DOCX'),
         ('c.png', make_png(), 'IMAGE'),
-    ])
+    ], ids=['docx', 'png'])  # ids fijos: los bytes de un .docx llevan la hora y xdist exige ids iguales en cada worker
     def test_other_formats(self, analysis_id, hr_client, name, data, kind):
         assert post_posting(hr_client, analysis_id, name, data).data['posting']['kind'] == kind
 
@@ -143,7 +143,7 @@ class TestUpload:
         ('clave.pdf', make_encrypted_pdf(), 'pdf_encrypted'),
         ('roto.pdf', b'%PDF-1.4\n' + b'garbage' * 50, 'pdf_corrupt'),
         ('falso.docx', b'PK\x03\x04' + b'0' * 100, 'invalid_docx'),
-    ])
+    ], ids=['exe', 'txt', 'empty', 'encrypted', 'corrupt', 'fake_docx'])
     def test_rejected_files_use_the_cv_codes(self, analysis_id, hr_client, name, data, code):
         resp = post_posting(hr_client, analysis_id, name, data)
         assert resp.status_code == 400 and resp.data['code'] == code

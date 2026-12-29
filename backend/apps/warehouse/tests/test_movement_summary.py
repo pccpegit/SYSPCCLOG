@@ -81,6 +81,7 @@ class TestMovementSummary:
         assert resp.data['meta']['undated_movements'] == 1
         assert resp.data['meta']['totals'] == {
             'initial': 15.0, 'entries': 0.0, 'exits': 5.0, 'closing': 10.0, 'current': 14.0,
+            'transfers_sent': 0.0, 'transfers_received': 0.0, 'transfers_returned': 0.0,
         }
 
     def test_date_to_only_cuts_the_ledger(self, ledger, central_warehouse):

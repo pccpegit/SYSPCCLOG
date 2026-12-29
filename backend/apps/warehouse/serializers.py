@@ -16,6 +16,7 @@ from apps.warehouse.services import locations as locations_svc
 from apps.warehouse.services.epp import requires_integer_quantity
 from apps.warehouse.services.personal_matching import NO_DESTINATION_LABEL, destination_key
 from apps.warehouse.services.scope import find_legacy_warehouse
+from apps.warehouse.services import transfer_links as transfer_links_svc
 from apps.warehouse.services import site_locations as site_locations_svc
 from apps.warehouse.serializers_warehouses import warehouse_ref
 from apps.core.enums import MovementSourceChoices, MovementDestinationChoices
@@ -355,10 +356,53 @@ class InventoryCreateUpdateSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class MovementListSerializer(WarehouseOutputMixin, serializers.ModelSerializer):
-    movement_type_display = serializers.CharField(
-        source='get_movement_type_display', read_only=True
-    )
+class TransferOutputMixin(serializers.Serializer):
+    """
+    Classification of the movements and vales of a transfer (SYSPCC-047): ``transfer`` is null
+    for everything else, and ``movement_type_display`` names the transfer instead of the type.
+    """
+
+    movement_type_display = serializers.SerializerMethodField()
+    transfer = serializers.SerializerMethodField()
+
+    def _transfer_link(self, obj):
+        group_id = obj.pk if isinstance(obj, MovementGroup) else obj.group_id
+        cache = self.context.setdefault('transfer_links', {})
+        if group_id not in cache:
+            cache[group_id] = transfer_links_svc.link_for_group(group_id) if group_id else None
+        return cache[group_id]
+
+    def get_movement_type_display(self, obj) -> str:
+        link = self._transfer_link(obj)
+        return link.label if link else obj.get_movement_type_display()
+
+    def get_transfer(self, obj) -> dict | None:
+        link = self._transfer_link(obj)
+        if link is None:
+            return None
+        return {
+            'id': link.transfer.pk,
+            'transfer_number': link.transfer.transfer_number,
+            'kind': link.kind,
+            'label': link.label,
+            'warehouse': warehouse_ref(link.counterpart),
+        }
+
+
+class _MovementLinesSerializer(serializers.ListSerializer):
+    """Loads the transfer links of all the lines in one query."""
+
+    def to_representation(self, data):
+        rows = list(data.all() if hasattr(data, 'all') else data)
+        cache = self.context.setdefault('transfer_links', {})
+        missing = {row.group_id for row in rows if row.group_id not in cache}
+        if missing:
+            links = transfer_links_svc.links_for_groups(missing)
+            cache.update({group_id: links.get(group_id) for group_id in missing})
+        return super().to_representation(rows)
+
+
+class MovementListSerializer(WarehouseOutputMixin, TransferOutputMixin, serializers.ModelSerializer):
     inventory_code = serializers.CharField(
         source='inventory.product_code', read_only=True
     )
@@ -385,6 +429,7 @@ class MovementListSerializer(WarehouseOutputMixin, serializers.ModelSerializer):
 
     class Meta:
         model = InventoryMovement
+        list_serializer_class = _MovementLinesSerializer
         fields = [
             'id', 'movement_number', 'movement_type', 'movement_type_display',
             'inventory', 'inventory_code', 'inventory_description', 'inventory_unit',
@@ -399,6 +444,8 @@ class MovementListSerializer(WarehouseOutputMixin, serializers.ModelSerializer):
             'movement_date', 'voucher_number', 'tag', 'po_number', 'guide_number',
             'internal_transfer', 'destination_personal', 'destination_personal_name',
             'destination_key', 'import_batch', 'internal_guide_number',
+            # SYSPCC-047
+            'transfer',
         ]
 
     def get_internal_guide_number(self, obj):
@@ -407,6 +454,8 @@ class MovementListSerializer(WarehouseOutputMixin, serializers.ModelSerializer):
     def get_destination_key(self, obj):
         """Normalized key to link an unlinked destination to a worker (link-personal)."""
         if obj.destination_personal_id or not obj.destination_detail:
+            return ''
+        if obj.destination_type == MovementDestinationChoices.WAREHOUSE:
             return ''
         if obj.destination_detail.strip().upper() == NO_DESTINATION_LABEL:
             return ''                   # "Sin destino" (SYSPCC-032) is not a person to link
@@ -449,7 +498,8 @@ class ExitCreateSerializer(ExitDocumentFieldsMixin, serializers.Serializer):
     warehouse = WarehouseRefField()
     project = project_id_field()
     destination_type = serializers.ChoiceField(
-        choices=['PROJECT', 'DEPARTMENT', 'EMPLOYEE', 'TRANSFER_OUT', 'ADJUSTMENT']
+        # WAREHOUSE is accepted only to answer USE_TRANSFER_ENDPOINT (SYSPCC-047).
+        choices=['PROJECT', 'DEPARTMENT', 'EMPLOYEE', 'TRANSFER_OUT', 'ADJUSTMENT', 'WAREHOUSE']
     )
     destination_detail = serializers.CharField(max_length=200)
     requested_by = user_id_field()
@@ -531,12 +581,9 @@ class BatchExitCreateSerializer(ExitDocumentFieldsMixin, serializers.Serializer)
 # MovementGroup serializer (read)
 # ---------------------------------------------------------------------------
 
-class MovementGroupSerializer(WarehouseOutputMixin, serializers.ModelSerializer):
+class MovementGroupSerializer(WarehouseOutputMixin, TransferOutputMixin, serializers.ModelSerializer):
     """Read serializer for a MovementGroup, including all its movement lines."""
 
-    movement_type_display = serializers.CharField(
-        source='get_movement_type_display', read_only=True
-    )
     warehouse_display = serializers.CharField(
         source='get_warehouse_display', read_only=True
     )
@@ -566,6 +613,8 @@ class MovementGroupSerializer(WarehouseOutputMixin, serializers.ModelSerializer)
             'internal_transfer', 'destination_personal', 'destination_personal_name',
             # SYSPCC-041 (read only: generated by the server)
             'internal_guide_number',
+            # SYSPCC-047
+            'transfer',
         ]
         read_only_fields = ['internal_guide_number']
 

@@ -232,3 +232,36 @@ export const exportMovements = (params, warehouseId) =>
 /** PDF del vale de un grupo de movimientos. */
 export const downloadGroupPdf = (groupId) =>
   getBlob(`/warehouse/movements/groups/${groupId}/pdf/`);
+
+// ── SYSPCC-047: traslados entre almacenes ────────────────────────────────────
+
+/** GET /warehouse/warehouses/destinations/ — Central y almacenes de obra activos, sin paginar. */
+export const getTransferDestinations = () => client.get('/warehouse/warehouses/destinations/');
+
+/** GET /warehouse/transfers/ — paginado; `warehouse` es el almacén respecto del cual se mira. */
+export const getTransfers = (params, warehouseId) =>
+  client.get('/warehouse/transfers/', { params: scoped(params, warehouseId) });
+
+/** GET /warehouse/transfers/summary/ — `{ incoming_in_transit, outgoing_in_transit, pending_resolution }`. */
+export const getTransferSummary = (warehouseId) => get('/warehouse/transfers/summary/', undefined, warehouseId);
+
+export const getTransfer = (id) => client.get(`/warehouse/transfers/${id}/`);
+
+/** GET /warehouse/transfers/export/ — Excel con los mismos filtros y alcance que la lista. */
+export const exportTransfers = (params, warehouseId) =>
+  getBlob('/warehouse/transfers/export/', scoped(params, warehouseId));
+
+/** «Guía de traslado» en PDF: la alcanzan origen, destino y Logística (el vale del origen, no). */
+export const downloadTransferGuide = (id) => getBlob(`/warehouse/transfers/${id}/guide-pdf/`);
+
+/** `{ origin, destination, items: [{ inventory, quantity }], notes?, movement_date? }`. */
+export const createTransfer = (data) => client.post('/warehouse/transfers/', data);
+
+/** `{ items: [{ inventory, quantity_received }], note?, reception_date? }` (todas las líneas). */
+export const receiveTransfer = (id, data) => client.post(`/warehouse/transfers/${id}/receive/`, data);
+
+export const cancelTransfer = (id, data) => client.post(`/warehouse/transfers/${id}/cancel/`, data);
+
+/** `{ action: 'RETURN_TO_ORIGIN' | 'WRITE_OFF', note }`. */
+export const resolveTransferDifference = (id, data) =>
+  client.post(`/warehouse/transfers/${id}/resolve-difference/`, data);

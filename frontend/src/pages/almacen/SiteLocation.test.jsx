@@ -117,7 +117,7 @@ describe('Inventario en un almacén de obra — ubicación', () => {
   it('el error queda en su fila, conserva lo escrito, avisa al cambiar de almacén y permite reintentar', async () => {
     const user = userEvent.setup();
     const setDirty = vi.fn();
-    api.setItemLocation.mockRejectedValueOnce(rejection({ code: 'WAREHOUSE_INACTIVE', detail: 'x' }));
+    api.setItemLocation.mockRejectedValueOnce(rejection({ code: 'WAREHOUSE_INACTIVE', detail: 'El almacén está desactivado: Logística puede reactivarlo.' }));
     view({ ...OBRA, setDirty });
     const first = await input('EPP000001');
     await user.type(first, 'A1{Enter}');

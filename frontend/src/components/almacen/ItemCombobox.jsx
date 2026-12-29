@@ -22,6 +22,7 @@ export default function ItemCombobox({
   getStock = scopeStock,
   placeholder = 'Buscar ítem por código o descripción…',
   siteLocation = false,
+  inputClassName = '',
   'aria-invalid': ariaInvalid,
   'aria-describedby': ariaDescribedBy,
   'aria-required': ariaRequired,
@@ -114,7 +115,7 @@ export default function ItemCombobox({
         onBlur={close}
         onChange={(e) => { setQuery(e.target.value); setOpen(true); setActive(0); }}
         onKeyDown={onKeyDown}
-        className={`${inputCls(ariaInvalid === true)} pl-10 pr-9`}
+        className={`${inputCls(ariaInvalid === true)} pl-10 pr-9 ${inputClassName}`}
       />
       <ChevronDown size={15} className="absolute right-3.5 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" aria-hidden="true" />
 

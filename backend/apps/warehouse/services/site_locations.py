@@ -28,7 +28,10 @@ SITE_LOCATION_MAX_LENGTH = InventoryStock._meta.get_field('site_location').max_l
 # Control, format (invisible or text-reversing, e.g. U+202E), surrogate and unassigned characters.
 _REJECTED_CATEGORIES = frozenset({'Cc', 'Cf', 'Cs', 'Cn'})
 
-INACTIVE_MESSAGE = 'Este almacén está desactivado: no se puede cambiar la ubicación.'
+INACTIVE_MESSAGE = (
+    'Este almacén está desactivado: no se puede cambiar la ubicación. Logística puede reactivarlo '
+    'en «Almacenes».'
+)
 
 
 class UseAssignLocations(APIException):

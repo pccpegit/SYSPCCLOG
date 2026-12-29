@@ -9,6 +9,8 @@ import { ErrorBlock, LoadingBlock } from '../almacen/ui';
 import WarehouseSidebar from './WarehouseSidebar';
 import Header from './Header';
 import RouteOutlet from './RouteOutlet';
+import { useTransferSummary } from '../../context/transferSummary';
+import TransferSummaryProvider from '../../context/TransferSummaryProvider';
 
 export default function WarehouseShell() {
   const { isAuthenticated, isLoading } = useAuth();
@@ -29,14 +31,28 @@ export default function WarehouseShell() {
 
   return (
     <ActiveWarehouseProvider>
-      <div className="flex min-h-screen bg-app">
-        <WarehouseSidebar isOpen={sidebarOpen} onClose={() => setSidebarOpen(false)} />
-        <div className="flex-1 lg:ml-[260px] flex flex-col min-h-screen min-w-0">
-          <Header onMenuClick={() => setSidebarOpen(true)} leading={<WarehouseSwitcher />} />
-          <ModuleContent />
+      <TransferSummaryProvider>
+        <div className="flex min-h-screen bg-app">
+          <WarehouseSidebar isOpen={sidebarOpen} onClose={() => setSidebarOpen(false)} />
+          <div className="flex-1 lg:ml-[260px] flex flex-col min-h-screen min-w-0">
+            <WarehouseHeader onMenuClick={() => setSidebarOpen(true)} />
+            <ModuleContent />
+          </div>
         </div>
-      </div>
+      </TransferSummaryProvider>
     </ActiveWarehouseProvider>
+  );
+}
+
+function WarehouseHeader({ onMenuClick }) {
+  const incoming = Number(useTransferSummary().summary?.incoming_in_transit) || 0;
+  return (
+    <Header
+      onMenuClick={onMenuClick}
+      leading={<WarehouseSwitcher />}
+      menuCount={incoming}
+      menuNotice={`${incoming} ${incoming === 1 ? 'traslado' : 'traslados'} por recibir`}
+    />
   );
 }
 

@@ -142,7 +142,7 @@ export default function HRDialog({
         className={
           isDrawer
             ? 'relative flex h-full w-full flex-col bg-white shadow-2xl sm:max-w-xl focus:outline-none'
-            : 'relative bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 focus:outline-none'
+            : 'relative bg-white rounded-2xl shadow-2xl max-w-md w-full max-h-[90vh] overflow-y-auto p-6 focus:outline-none'
         }
       >
         {closeButton}

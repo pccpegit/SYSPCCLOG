@@ -39,14 +39,14 @@ export function RegisteringIn({ name }) {
   );
 }
 
-function Explain({ title, children }) {
+function Explain({ title, children, heading: Heading = 'h1' }) {
   return (
     <div className="max-w-lg mx-auto mt-8 sm:mt-16">
       <Card className="p-8 text-center space-y-3">
         <div className="w-16 h-16 rounded-2xl bg-gray-50 flex items-center justify-center mx-auto">
           <PackageOpen size={30} strokeWidth={1.4} className="text-gray-500" aria-hidden="true" />
         </div>
-        <h1 className="text-xl font-bold text-gray-900 font-display">{title}</h1>
+        <Heading className="text-xl font-bold text-gray-900 font-display">{title}</Heading>
         {children}
       </Card>
     </div>
@@ -85,15 +85,15 @@ export function NoWarehouse() {
 }
 
 /** Envuelve un formulario que escribe: exige un almacén concreto, activo y operable. */
-export function RequireOperableWarehouse({ action, children }) {
+export function RequireOperableWarehouse({ action, heading, why = 'saber en qué almacén queda', children }) {
   const { isAll, active, warehouses, setActive } = useActiveWarehouse();
   if (isAll) {
     const options = warehouses.filter((w) => w.can_operate && w.is_active);
     return (
-      <Explain title="Elija un almacén">
+      <Explain title="Elija un almacén" heading={heading}>
         <p className="text-sm text-gray-600">
           Está viendo «Todos los almacenes», que solo sirve para consultar. Para registrar {action} hay que
-          saber en qué almacén queda.
+          {' '}{why}.
         </p>
         {options.length === 0 && (
           <p className="text-sm text-gray-600">Ahora no hay ningún almacén en el que pueda registrar. Pida ayuda a Logística.</p>
@@ -113,14 +113,14 @@ export function RequireOperableWarehouse({ action, children }) {
   if (!active) return <NoWarehouse />;
   if (!active.is_active) {
     return (
-      <Explain title="Almacén desactivado">
+      <Explain title="Almacén desactivado" heading={heading}>
         <p className="text-sm text-gray-600">«{active.name}» está desactivado: no se puede registrar {action}. Puede consultar su información.</p>
       </Explain>
     );
   }
   if (!active.can_operate) {
     return (
-      <Explain title="Solo consulta">
+      <Explain title="Solo consulta" heading={heading}>
         <p className="text-sm text-gray-600">En «{active.name}» puede ver la información, pero no registrar {action}.</p>
       </Explain>
     );

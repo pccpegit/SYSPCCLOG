@@ -68,6 +68,10 @@ redis==5.2.1
 
 # Async task queue
 celery==5.4.0
+# SYSPCC-044: celery no fija kombu. kombu 5.7.0 exige redis-py >= 6.1.0 y con
+# redis==5.2.1 el transporte de Redis falla al conectar (VersionMismatch).
+# Subir kombu implica subir redis a la vez.
+kombu==5.6.2
 django-celery-beat==2.7.0
 
 # Production

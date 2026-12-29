@@ -89,7 +89,8 @@ class TestInventoryExportTruncation:
 
 @pytest.mark.django_db
 class TestMovementExportFormulaInjection:
-    def test_malicious_supplier_name_is_escaped(self, logistics_coordinator, inventory_item, user):
+    def test_malicious_supplier_name_is_escaped(self, logistics_coordinator, inventory_item):
+        user = logistics_coordinator     # SYSPCC-045: the service checks who operates the warehouse
         warehouse_svc.register_entry(
             inventory=inventory_item,
             quantity=Decimal('10'),
@@ -116,9 +117,8 @@ class TestMovementExportFormulaInjection:
 
 @pytest.mark.django_db
 class TestInventoryAlertsAggregation:
-    def test_alerts_sums_stock_across_multiple_warehouses(self, logistics_coordinator, inventory_item):
-        """Two InventoryStock rows for the same item (CENTRAL + SITE) must be
-        summed together — total 3 <= min_stock 5 => it's a low-stock alert."""
+    def test_alerts_only_count_the_stock_of_the_central(self, logistics_coordinator, inventory_item):
+        """SYSPCC-045: the minimum is a Central alert; the SITE row does not add up."""
         InventoryStock.objects.create(
             inventory=inventory_item, warehouse_type=WarehouseOriginChoices.CENTRAL,
             project=None, department=None, quantity=Decimal('2.000'),
@@ -133,8 +133,8 @@ class TestInventoryAlertsAggregation:
 
         assert response.status_code == status.HTTP_200_OK
         alert = next(a for a in response.data if a['id'] == inventory_item.pk)
-        assert alert['current_stock'] == 3.0
-        assert alert['deficit'] == 2.0
+        assert alert['current_stock'] == 2.0
+        assert alert['deficit'] == 3.0
 
     def test_alerts_excludes_items_above_threshold(self, logistics_coordinator, inventory_item):
         InventoryStock.objects.create(

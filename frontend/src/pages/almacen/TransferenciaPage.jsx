@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRightLeft, CheckCircle, Loader2, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { getInventory, registerExitBatch } from '../../api/almacen';
-import { useAuth } from '../../context/useAuth';
+import { useActiveWarehouse, useWarehouseDirtyGuard, useWarehouseErrors } from '../../context/useActiveWarehouse';
+import { RegisteringIn, RequireOperableWarehouse } from '../../components/almacen/scope';
+import { REGISTERING_IN_ID } from '../../components/almacen/registeringIn';
 import { useToast } from '../../context/useToast';
 import useFocusFirstInvalid from '../../hooks/useFocusFirstInvalid';
 import NumberInput from '../../components/ui/NumberInput';
@@ -11,10 +13,9 @@ import ItemCombobox from '../../components/almacen/ItemCombobox';
 import { LocationChip } from '../../components/almacen/chips';
 import { Banner, Card, ErrorBlock, Field, FocusHeading, LoadingBlock, PageHeader } from '../../components/almacen/ui';
 import { btnPrimary, btnSecondary, inputCls } from '../../components/almacen/uiStyles';
-import { FLOOR_OPTIONS, INTERNAL_TRANSFER_DESTINATION, WAREHOUSES } from '../../data/almacenConstants';
-import { extractErrorMessage } from '../../utils/apiErrors';
+import { FLOOR_OPTIONS, INTERNAL_TRANSFER_DESTINATION } from '../../data/almacenConstants';
 import {
-  availableStock, countErrors, floorLabel, formatQty, localISODate, nextLineId, stockShortageMessage,
+  countErrors, floorLabel, formatQty, localISODate, nextLineId, scopeStock, stockShortageMessage,
   validateMovementDate, validateQuantity,
 } from '../../utils/almacen';
 
@@ -25,17 +26,24 @@ const newLine = () => ({ id: nextLineId(), inventory: '', quantity: '' });
  * una salida `TRANSFER_OUT` con destino «ALM - <piso>», igual que en su libro.
  */
 export default function TransferenciaPage() {
+  return (
+    <RequireOperableWarehouse action="una transferencia interna">
+      <TransferenciaForm />
+    </RequireOperableWarehouse>
+  );
+}
+
+function TransferenciaForm() {
   const { showToast } = useToast();
-  const { userRoles } = useAuth();
-  const siteOnly = !userRoles.includes('CENTRAL_WAREHOUSE');
+  const { activeId } = useActiveWarehouse();
+  const { describe, check } = useWarehouseErrors();
 
   const makeHeader = useCallback(() => ({
     movement_date: localISODate(),
-    warehouse: siteOnly ? 'SITE' : 'CENTRAL',
     origin_floor: '',
     destination_floor: '',
     notes: '',
-  }), [siteOnly]);
+  }), []);
 
   const [header, setHeader] = useState(makeHeader);
   const [lines, setLines] = useState(() => [newLine()]);
@@ -51,13 +59,14 @@ export default function TransferenciaPage() {
 
   const loadCatalog = useCallback(async () => {
     try {
-      const res = await getInventory({ no_page: true });
+      const res = await getInventory({ no_page: true }, activeId);
       const data = res.data?.results ?? res.data ?? [];
       setCatalog({ status: 'ready', items: Array.isArray(data) ? data : [] });
-    } catch {
+    } catch (err) {
+      check(err);
       setCatalog({ status: 'error', items: [] });
     }
-  }, []);
+  }, [activeId, check]);
 
   useEffect(() => {
     const timer = setTimeout(loadCatalog, 0);
@@ -65,7 +74,6 @@ export default function TransferenciaPage() {
   }, [loadCatalog]);
 
   const itemById = (id) => catalog.items.find((i) => String(i.id) === String(id));
-  const stockOf = useCallback((item) => availableStock(item, header.warehouse), [header.warehouse]);
   const setH = (field) => (e) => setHeader((prev) => ({ ...prev, [field]: e.target.value }));
   const updateLine = (id, field, value) =>
     setLines((prev) => prev.map((l) => (l.id === id ? { ...l, [field]: value } : l)));
@@ -94,7 +102,7 @@ export default function TransferenciaPage() {
   const shortage = (line) => {
     const item = itemById(line.inventory);
     if (!item || !(Number(line.quantity) > 0)) return '';
-    const available = stockOf(item);
+    const available = scopeStock(item);
     const requested = requestedByItem[line.inventory];
     return requested > available ? stockShortageMessage(item.product_code, available, requested) : '';
   };
@@ -142,13 +150,12 @@ export default function TransferenciaPage() {
     try {
       const { data } = await registerExitBatch({
         items: lines.map((l) => ({ inventory: Number(l.inventory), quantity: Number(l.quantity) })),
-        warehouse: header.warehouse,
         movement_date: header.movement_date,
         destination_type: 'TRANSFER_OUT',
         destination_detail: INTERNAL_TRANSFER_DESTINATION[destination],
         internal_transfer: `${floorLabel(origin)} → ${floorLabel(destination)}`,
         ...(header.notes.trim() ? { notes: header.notes.trim() } : {}),
-      });
+      }, activeId);
       const groupNumber = data?.group_number ?? '';
       // The voucher number only goes in the message when the server returned one.
       showToast({
@@ -159,7 +166,7 @@ export default function TransferenciaPage() {
       loadCatalog();
     } catch (err) {
       // Además del aviso pasajero, queda un mensaje fijo junto a los botones hasta el próximo intento.
-      const message = extractErrorMessage(err, 'No se pudo registrar la transferencia. Intente nuevamente.');
+      const message = describe(err, 'No se pudo registrar la transferencia. Intente nuevamente.');
       setSubmitError(message);
       showToast({ type: 'error', message, duration: 8000 });
     } finally {
@@ -184,6 +191,7 @@ export default function TransferenciaPage() {
     else reset();
   };
   const errorCount = countErrors(errors);
+  useWarehouseDirtyGuard(dirty && !result);
 
   if (result) {
     return (
@@ -220,15 +228,12 @@ export default function TransferenciaPage() {
       />
 
       <form ref={formRef} onSubmit={(e) => { e.preventDefault(); submit(); }} noValidate className="space-y-5">
+        <RegisteringIn />
+
         <Card className="p-5 sm:p-7 space-y-5">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
             <Field label="Fecha" required error={errors.movement_date}>
               <input type="date" value={header.movement_date} max={localISODate()} onChange={setH('movement_date')} className={inputCls(!!errors.movement_date)} />
-            </Field>
-            <Field label="Almacén" required>
-              <select value={header.warehouse} onChange={setH('warehouse')} disabled={siteOnly} className={inputCls()}>
-                {WAREHOUSES.map((w) => <option key={w.value} value={w.value}>{w.label}</option>)}
-              </select>
             </Field>
             <Field label="Piso de origen" required error={errors.origin_floor}>
               <select value={header.origin_floor} onChange={setH('origin_floor')} className={inputCls(!!errors.origin_floor)}>
@@ -263,13 +268,13 @@ export default function TransferenciaPage() {
                 const item = itemById(line.inventory);
                 const lineErr = errors.lines?.[line.id] ?? {};
                 const short = shortage(line);
-                const available = item ? stockOf(item) : 0;
+                const available = item ? scopeStock(item) : 0;
                 return (
                   <li key={line.id} className="rounded-xl border border-gray-100 bg-gray-50 p-4">
                     <div role="group" aria-label={`Ítem ${idx + 1}`} className="flex gap-3 items-start">
                       <div className="flex-1 min-w-0 space-y-3">
                         <Field label={`Ítem ${idx + 1}`} id={`transfer-item-${line.id}`} required error={lineErr.item}>
-                          <ItemCombobox items={catalog.items} value={line.inventory} requireStock getStock={stockOf} onChange={(v) => updateLine(line.id, 'inventory', v)} />
+                          <ItemCombobox items={catalog.items} value={line.inventory} requireStock getStock={scopeStock} onChange={(v) => updateLine(line.id, 'inventory', v)} />
                         </Field>
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-start">
                           <Field label={`Cantidad${item?.unit ? ` (${item.unit})` : ''}`} id={`transfer-qty-${line.id}`} required error={lineErr.qty ?? short}>
@@ -321,7 +326,7 @@ export default function TransferenciaPage() {
 
         <div className="flex flex-col-reverse sm:flex-row gap-3">
           <button type="button" onClick={requestClear} disabled={saving} className={btnSecondary}>Limpiar formulario</button>
-          <button type="submit" aria-disabled={saving || hasShortage || catalog.status !== 'ready'} className={`${btnPrimary} sm:ml-auto`}>
+          <button type="submit" aria-describedby={REGISTERING_IN_ID} aria-disabled={saving || hasShortage || catalog.status !== 'ready'} className={`${btnPrimary} sm:ml-auto`}>
             {saving
               ? <><Loader2 size={16} className="animate-spin" aria-hidden="true" /> Registrando…</>
               : <><ArrowRightLeft size={16} aria-hidden="true" /> Registrar transferencia</>}

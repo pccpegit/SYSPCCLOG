@@ -15,7 +15,9 @@ from apps.warehouse.services import catalog as catalog_svc
 from apps.warehouse.services import locations as locations_svc
 from apps.warehouse.services.epp import requires_integer_quantity
 from apps.warehouse.services.personal_matching import NO_DESTINATION_LABEL, destination_key
-from apps.core.enums import WarehouseOriginChoices, MovementSourceChoices, MovementDestinationChoices
+from apps.warehouse.services.scope import find_legacy_warehouse
+from apps.warehouse.serializers_warehouses import warehouse_ref
+from apps.core.enums import MovementSourceChoices, MovementDestinationChoices
 
 
 MAX_BIGINT = 2 ** 63 - 1
@@ -63,6 +65,35 @@ def user_id_field(**kwargs):
         User, required=False, allow_null=True,
         not_found_message='El usuario seleccionado no existe.', **kwargs,
     )
+
+
+class WarehouseRefField(serializers.CharField):
+    """
+    ``warehouse`` of a write: numeric id (or the legacy codes CENTRAL / SITE for one more release).
+    Only the shape is checked here; ``access.resolve_warehouse`` decides which one it is.
+    """
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault('required', False)
+        kwargs.setdefault('allow_null', True)
+        kwargs.setdefault('allow_blank', True)
+        super().__init__(**kwargs)
+
+
+class WarehouseOutputMixin(serializers.Serializer):
+    """``warehouse`` as an object, plus the previous string in ``warehouse_code``."""
+
+    warehouse = serializers.SerializerMethodField()
+    warehouse_code = serializers.CharField(source='warehouse', read_only=True)
+
+    def get_warehouse(self, obj):
+        if obj.warehouse_obj_id:
+            return warehouse_ref(obj.warehouse_obj)
+        cache = self.context.setdefault('legacy_warehouses', {})     # rows not synced yet
+        key = (obj.warehouse, obj.project_id)
+        if key not in cache:
+            cache[key] = warehouse_ref(find_legacy_warehouse(*key))
+        return cache[key]
 
 
 def validate_not_future(value):
@@ -147,6 +178,7 @@ def document_kwargs(validated: dict) -> dict:
 
 
 class InventoryStockSerializer(serializers.ModelSerializer):
+    warehouse = serializers.SerializerMethodField()
     warehouse_type_display = serializers.CharField(
         source='get_warehouse_type_display', read_only=True
     )
@@ -159,8 +191,17 @@ class InventoryStockSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'warehouse_type', 'warehouse_type_display',
             'project_id', 'project_code', 'department_id',
-            'quantity', 'last_updated',
+            'quantity', 'last_updated', 'warehouse',
         ]
+
+    def get_warehouse(self, obj):
+        if obj.warehouse_id:
+            return warehouse_ref(obj.warehouse)
+        cache = self.context.setdefault('legacy_stock_warehouses', {})
+        key = (obj.warehouse_type, obj.project_id, obj.department_id)
+        if key not in cache:
+            cache[key] = warehouse_ref(find_legacy_warehouse(*key))
+        return cache[key]
 
 
 class InventoryListSerializer(serializers.ModelSerializer):
@@ -169,6 +210,8 @@ class InventoryListSerializer(serializers.ModelSerializer):
         source='get_item_type_display', read_only=True
     )
     total_stock = serializers.SerializerMethodField()
+    # Quantity in the requested scope (decimal string); ``stocks`` only carries that scope.
+    scope_stock = serializers.SerializerMethodField()
     location_status = serializers.CharField(read_only=True)
     location_display = serializers.CharField(read_only=True)
     project_id = serializers.IntegerField(read_only=True)
@@ -180,7 +223,7 @@ class InventoryListSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'product_code', 'description', 'unit', 'category',
             'item_type', 'item_type_display', 'brand', 'model_name',
-            'location', 'min_stock', 'total_stock', 'stocks', 'created_at',
+            'location', 'min_stock', 'total_stock', 'scope_stock', 'stocks', 'created_at',
             # SYSPCC-025
             'order_number', 'purchase_order_ref', 'packing_list', 'size',
             'floor', 'location_status', 'location_display', 'observation',
@@ -189,6 +232,15 @@ class InventoryListSerializer(serializers.ModelSerializer):
 
     def get_total_stock(self, obj):
         return float(sum(s.quantity for s in obj.stocks.all()))
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if not self.context.get('show_locations', True):     # positions in the Central
+            data.update(location='', floor=None, location_status=locations_svc.NONE, location_display='')
+        return data
+
+    def get_scope_stock(self, obj) -> str:
+        return f"{sum((s.quantity for s in obj.stocks.all()), Decimal('0')):.3f}"
 
 
 class InventoryCreateUpdateSerializer(serializers.ModelSerializer):
@@ -265,7 +317,7 @@ class InventoryCreateUpdateSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class MovementListSerializer(serializers.ModelSerializer):
+class MovementListSerializer(WarehouseOutputMixin, serializers.ModelSerializer):
     movement_type_display = serializers.CharField(
         source='get_movement_type_display', read_only=True
     )
@@ -298,7 +350,7 @@ class MovementListSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'movement_number', 'movement_type', 'movement_type_display',
             'inventory', 'inventory_code', 'inventory_description', 'inventory_unit',
-            'quantity', 'warehouse', 'warehouse_display', 'project',
+            'quantity', 'warehouse', 'warehouse_code', 'warehouse_display', 'project',
             'source_type', 'supplier_name', 'invoice_number',
             'destination_type', 'destination_detail',
             'requested_by', 'requested_by_name',
@@ -333,7 +385,7 @@ class EntryCreateSerializer(DocumentFieldsMixin, serializers.Serializer):
     tag = serializers.CharField(max_length=50, required=False, allow_blank=True, default='')
     inventory = serializers.PrimaryKeyRelatedField(queryset=Inventory.objects.all())
     quantity = serializers.DecimalField(max_digits=12, decimal_places=3, min_value=Decimal('0.001'))
-    warehouse = serializers.ChoiceField(choices=['CENTRAL', 'SITE', 'OFFICE'])
+    warehouse = WarehouseRefField()
     project = project_id_field()
     source_type = serializers.ChoiceField(
         choices=['PURCHASE', 'RETURN', 'TRANSFER_IN', 'INITIAL_LOAD', 'ADJUSTMENT']
@@ -354,7 +406,7 @@ class EntryCreateSerializer(DocumentFieldsMixin, serializers.Serializer):
 class ExitCreateSerializer(ExitDocumentFieldsMixin, serializers.Serializer):
     inventory = serializers.PrimaryKeyRelatedField(queryset=Inventory.objects.all())
     quantity = serializers.DecimalField(max_digits=12, decimal_places=3, min_value=Decimal('0.001'))
-    warehouse = serializers.ChoiceField(choices=['CENTRAL', 'SITE', 'OFFICE'])
+    warehouse = WarehouseRefField()
     project = project_id_field()
     destination_type = serializers.ChoiceField(
         choices=['PROJECT', 'DEPARTMENT', 'EMPLOYEE', 'TRANSFER_OUT', 'ADJUSTMENT']
@@ -393,7 +445,7 @@ class BatchEntryCreateSerializer(DocumentFieldsMixin, serializers.Serializer):
     At least one item is required.
     """
     items = BatchEntryItemSerializer(many=True, min_length=1, max_length=MAX_BATCH_ITEMS)
-    warehouse = serializers.ChoiceField(choices=WarehouseOriginChoices.choices)
+    warehouse = WarehouseRefField()
     project = project_id_field()
     source_type = serializers.ChoiceField(choices=MovementSourceChoices.choices)
     supplier_name = serializers.CharField(
@@ -424,7 +476,7 @@ class BatchExitCreateSerializer(ExitDocumentFieldsMixin, serializers.Serializer)
     At least one item is required.
     """
     items = BatchExitItemSerializer(many=True, min_length=1, max_length=MAX_BATCH_ITEMS)
-    warehouse = serializers.ChoiceField(choices=WarehouseOriginChoices.choices)
+    warehouse = WarehouseRefField()
     project = project_id_field()
     destination_type = serializers.ChoiceField(choices=MovementDestinationChoices.choices)
     destination_detail = serializers.CharField(max_length=200)
@@ -437,7 +489,7 @@ class BatchExitCreateSerializer(ExitDocumentFieldsMixin, serializers.Serializer)
 # MovementGroup serializer (read)
 # ---------------------------------------------------------------------------
 
-class MovementGroupSerializer(serializers.ModelSerializer):
+class MovementGroupSerializer(WarehouseOutputMixin, serializers.ModelSerializer):
     """Read serializer for a MovementGroup, including all its movement lines."""
 
     movement_type_display = serializers.CharField(
@@ -460,7 +512,7 @@ class MovementGroupSerializer(serializers.ModelSerializer):
         model = MovementGroup
         fields = [
             'id', 'group_number', 'movement_type', 'movement_type_display',
-            'warehouse', 'warehouse_display',
+            'warehouse', 'warehouse_code', 'warehouse_display',
             'project', 'project_name',
             'source_type', 'supplier_name', 'invoice_number',
             'destination_type', 'destination_detail',
@@ -524,9 +576,7 @@ class EppDeliverySerializer(serializers.Serializer):
     it, it is stored and the duplicate check applies.
     """
 
-    warehouse = serializers.ChoiceField(
-        choices=WarehouseOriginChoices.choices, default=WarehouseOriginChoices.CENTRAL
-    )
+    warehouse = WarehouseRefField()
     project = project_id_field()
     voucher_number = serializers.CharField(max_length=30, required=False, allow_blank=True, default='')
     movement_date = serializers.DateField(validators=[validate_not_future])

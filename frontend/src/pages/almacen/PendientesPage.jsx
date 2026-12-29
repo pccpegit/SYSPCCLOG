@@ -9,6 +9,7 @@ import { getPendingRequests, getPendingCount } from '../../api/almacen';
 import { getRequest, getAvailableActions, performAction } from '../../api/requests';
 import { useAuth } from '../../context/useAuth';
 import { useToast } from '../../context/useToast';
+import { useSiteConsult } from '../../context/useActiveWarehouse';
 import HRDialog from '../../components/rrhh/HRDialog';
 import { Banner, ErrorBlock, LoadingBlock } from '../../components/almacen/ui';
 import { extractErrorMessage } from '../../utils/apiErrors';
@@ -45,6 +46,12 @@ function actingRoleFor(rq, userRoles) {
   return (rq.act_roles ?? []).find((r) => userRoles.includes(r)) ?? '';
 }
 
+/**
+ * En un almacén de obra solo queda lo que el almacenero de obra hace en el flujo (confirmar la
+ * recepción en obra); lo que sale del Almacén Central no se ofrece.
+ */
+const canActOnSite = (rq) => Boolean(rq.can_act && (rq.act_roles ?? []).includes('SITE_WAREHOUSE'));
+
 // ── Sub-components ───────────────────────────────────────────────────────────
 
 function PriorityDot({ priority }) {
@@ -63,7 +70,7 @@ function StatusPill({ status }) {
 
 // ── Action Panel ─────────────────────────────────────────────────────────────
 
-function ActionPanel({ rq: card, actingRole, onClose, onSuccess }) {
+function ActionPanel({ rq: card, actingRole, consult, onClose, onSuccess }) {
   const rqId = card.id;
   const { showToast } = useToast();
   const [rq, setRq]               = useState(null);
@@ -124,7 +131,7 @@ function ActionPanel({ rq: card, actingRole, onClose, onSuccess }) {
     }
   };
 
-  const showDeliverLink = card.can_deliver && (card.status === 'IN_STOCK' || card.status === 'QUALITY_APPROVED');
+  const showDeliverLink = !consult && card.can_deliver && (card.status === 'IN_STOCK' || card.status === 'QUALITY_APPROVED');
 
   return (
     <HRDialog
@@ -201,13 +208,15 @@ function ActionPanel({ rq: card, actingRole, onClose, onSuccess }) {
             </Banner>
           )}
 
-          {!canAct ? (
+          {consult && !canAct ? (
+            <Banner tone="blue">Solo consulta: el despacho se prepara y registra en el Almacén Central.</Banner>
+          ) : !canAct ? (
             <Banner tone="amber">
               Solo lectura: la acción de este estado corresponde a {roleList(card.act_roles) || 'otro rol'}.
             </Banner>
           ) : actions.length === 0 ? (
             <Banner tone="amber">
-              No tienes acciones disponibles para este requerimiento con tu rol actual.
+              No tiene acciones disponibles para este requerimiento con su rol actual.
             </Banner>
           ) : (
             <form id="pendientes-action-form" onSubmit={handleSubmit} className="space-y-3" noValidate>
@@ -239,7 +248,7 @@ function ActionPanel({ rq: card, actingRole, onClose, onSuccess }) {
                   value={comment}
                   onChange={(e) => setComment(e.target.value)}
                   rows={2}
-                  placeholder="Agrega un comentario o nota para este movimiento..."
+                  placeholder="Agregue un comentario o nota para este movimiento..."
                   className="w-full px-3 py-2.5 text-sm border border-gray-200 rounded-xl bg-white text-gray-700 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-amber-400/30 focus:border-amber-300 transition-all resize-none"
                 />
               </div>
@@ -254,10 +263,11 @@ function ActionPanel({ rq: card, actingRole, onClose, onSuccess }) {
 
 // ── RQ Card ──────────────────────────────────────────────────────────────────
 
-function RQCard({ rq, onOpen }) {
+function RQCard({ rq, onOpen, consult }) {
   const c = STATUS_CFG[rq.status] ?? { border:'border-gray-100', bg:'bg-white', text:'text-gray-600' };
-  const label = rq.can_act ? 'Gestionar' : 'Ver detalle';
-  const hasPicking = rq.status === 'IN_STOCK' || rq.status === 'QUALITY_APPROVED';
+  const canAct = consult ? canActOnSite(rq) : rq.can_act;
+  const label = canAct ? 'Gestionar' : 'Ver detalle';
+  const hasPicking = !consult && (rq.status === 'IN_STOCK' || rq.status === 'QUALITY_APPROVED');
   return (
     <article
       aria-label={`Requerimiento ${rq.rq_number}`}
@@ -282,7 +292,7 @@ function RQCard({ rq, onOpen }) {
           <span className="flex items-center gap-1 text-[11px] text-gray-500"><User size={10} aria-hidden="true" />{rq.requested_by}</span>
           {rq.fecha_necesidad && <span className="flex items-center gap-1 text-[11px] text-gray-500"><Calendar size={10} aria-hidden="true" />{rq.fecha_necesidad}</span>}
         </div>
-        {!rq.can_act && (
+        {!canAct && (
           <p className="flex items-start gap-1.5 text-[11px] text-gray-600">
             <Lock size={11} className="mt-0.5 shrink-0" aria-hidden="true" />
             Solo lectura: la acción corresponde a {roleList(rq.act_roles) || 'otro rol'}.
@@ -312,6 +322,8 @@ function RQCard({ rq, onOpen }) {
 
 export default function PendientesPage() {
   const { userRoles = [] } = useAuth();
+  // Almacén de obra: solo consulta (picking y entregas son del Almacén Central).
+  const consult = useSiteConsult();
   const [requests, setRequests]   = useState([]);
   const [summary, setSummary]     = useState({ total: 0, by_status: [] });
   const [loading, setLoading]     = useState(true);
@@ -363,7 +375,7 @@ export default function PendientesPage() {
               <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300 text-[11px] font-bold">{summary.total}</span>
             )}
           </div>
-          <p className="text-xs text-gray-500 pl-[42px]">Selecciona un RQ para gestionar las acciones de almacén</p>
+          <p className="text-xs text-gray-500 pl-[42px]">{consult ? 'RQ de sus proyectos. El picking y las entregas son del Almacén Central.' : 'Seleccione un RQ para gestionar las acciones de almacén'}</p>
         </div>
         <button id="btn-refresh-pending" type="button" onClick={fetchData}
           className="flex items-center gap-1.5 min-h-9 px-3 py-2 rounded-xl border border-gray-100 bg-white text-xs font-medium text-gray-600 hover:text-gray-800 active:scale-95 transition-all">
@@ -428,7 +440,7 @@ export default function PendientesPage() {
         <>
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
             {requests.map((rq) => (
-              <RQCard key={rq.id} rq={rq} onOpen={() => setSelected(rq)} />
+              <RQCard key={rq.id} rq={rq} consult={consult} onOpen={() => setSelected(rq)} />
             ))}
           </div>
 
@@ -458,7 +470,8 @@ export default function PendientesPage() {
         <ActionPanel
           key={selected.id}
           rq={selected}
-          actingRole={actingRoleFor(selected, userRoles)}
+          consult={consult}
+          actingRole={consult && !canActOnSite(selected) ? '' : actingRoleFor(selected, consult ? ['SITE_WAREHOUSE'] : userRoles)}
           onClose={() => setSelected(null)}
           onSuccess={() => { setSelected(null); fetchData(); }}
         />

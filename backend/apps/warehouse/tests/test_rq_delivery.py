@@ -237,7 +237,7 @@ class TestPicking:
             assert client_for(user).get(picking_url(rq)).status_code == 403
         assert api_client.get(picking_url(rq)).status_code in (401, 403)
 
-    def test_site_warehouse_sees_only_requests_of_its_project(
+    def test_a_site_warehouse_keeper_does_not_see_the_central_picking(
         self, ops_in_stock, site_warehouse, other_project, other_requester,
     ):
         rq, _ = ops_in_stock
@@ -246,8 +246,9 @@ class TestPicking:
 
         client = client_for(site_warehouse)
 
-        assert client.get(picking_url(rq)).status_code == 200
-        assert client.get(picking_url(foreign)).status_code == 404
+        for request_obj in (rq, foreign):          # SYSPCC-045: picking is Central stock
+            response = client.get(picking_url(request_obj))
+            assert (response.status_code, response.json()['code']) == (403, 'CENTRAL_ONLY')
 
     def test_superuser_without_a_warehouse_role_gets_no_bypass(self, ops_in_stock, superuser):
         rq, _ = ops_in_stock
@@ -679,7 +680,8 @@ class TestDeliverRoles:
         assert (response.status_code == 201) is allowed, response.content
         if not allowed:
             assert response.status_code == 403
-            assert response.json()['code'] == 'ROLE_NOT_ALLOWED'
+            expected = 'CENTRAL_ONLY' if role == RoleChoices.SITE_WAREHOUSE else 'ROLE_NOT_ALLOWED'
+            assert response.json()['code'] == expected
             assert pool(helmet) == Decimal('10.000')
 
     @pytest.mark.parametrize('status, role, allowed', [
@@ -735,12 +737,13 @@ class TestDeliverRoles:
         rq, item = ops_in_stock
         assert client_for(superuser).post(deliver_url(rq), payload((item, 1)), format='json').status_code == 403
 
-    def test_a_site_warehouse_keeper_of_another_project_cannot_even_see_the_request(
+    def test_a_site_warehouse_keeper_cannot_deliver_an_rq_of_any_project(
         self, ops_in_stock, other_project,
     ):
         rq, item = ops_in_stock
         keeper = make_user('site_other', RoleChoices.SITE_WAREHOUSE, project=other_project)
-        assert client_for(keeper).post(deliver_url(rq), payload((item, 1)), format='json').status_code == 404
+        response = client_for(keeper).post(deliver_url(rq), payload((item, 1)), format='json')
+        assert (response.status_code, response.json()['code']) == (403, 'CENTRAL_ONLY')
 
 
 class TestPartialThenDispatched:

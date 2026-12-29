@@ -5,6 +5,7 @@ import { renderWithProviders } from '../../test/renderWithProviders';
 import { exactItem, makeItem } from '../../test/almacenFixtures';
 import { addDaysISO, localISODate } from '../../utils/almacen';
 import SalidaPage from './SalidaPage';
+import { OBRA_A } from '../../test/warehouseFixtures';
 import { useAuth } from '../../context/useAuth';
 import * as api from '../../api/almacen';
 
@@ -216,5 +217,34 @@ describe('SalidaPage — resultado', () => {
     await user.click(await screen.findByRole('button', { name: /registrar otro egreso/i }));
     expect(await screen.findByRole('combobox', { name: /ítem 1/i })).toBeInTheDocument();
     expect(screen.getByLabelText(/^cantidad/i)).toHaveValue('');
+  });
+});
+
+describe('SalidaPage — quién entrega a trabajadores (SYSPCC-045)', () => {
+  const NOTE = /las entregas a trabajadores las registra el almacenero/i;
+  const view = async (auth, warehouse) => {
+    useAuth.mockReturnValue(auth);
+    renderWithProviders(<SalidaPage />, { warehouse });
+    await ready();
+  };
+  const siteRole = (project) => ({
+    userRoles: ['LOGISTICS_CHIEF', 'SITE_WAREHOUSE'],
+    currentUser: { roles: [{ role: 'SITE_WAREHOUSE', project }] },
+  });
+
+  it('Logística no, y se le explica', async () => {
+    await view({ userRoles: ['LOGISTICS_CHIEF'] }, { active: OBRA_A });
+    expect(screen.queryByRole('radio', { name: /entrega a trabajador/i })).not.toBeInTheDocument();
+    expect(screen.getByText(NOTE)).toBeInTheDocument();
+  });
+
+  it('Logística que además es almacenero de esa obra sí', async () => {
+    await view(siteRole(OBRA_A.project.id), { active: OBRA_A, canViewAll: true });
+    expect(screen.getByRole('radio', { name: /entrega a trabajador/i })).toBeInTheDocument();
+  });
+
+  it('almacenero de OTRA obra no', async () => {
+    await view(siteRole(999), { active: OBRA_A, canViewAll: true });
+    expect(screen.queryByRole('radio', { name: /entrega a trabajador/i })).not.toBeInTheDocument();
   });
 });

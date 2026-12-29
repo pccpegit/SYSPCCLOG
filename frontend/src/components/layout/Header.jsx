@@ -40,7 +40,7 @@ function getAvatarColor(name) {
   return AVATAR_COLORS[Math.abs(hash) % AVATAR_COLORS.length];
 }
 
-export default function Header({ onMenuClick }) {
+export default function Header({ onMenuClick, leading = null }) {
   const { currentUser, logout, primaryRole } = useAuth();
   const navigate = useNavigate();
 
@@ -79,8 +79,8 @@ export default function Header({ onMenuClick }) {
         <Menu size={22} />
       </button>
 
-      {/* Spacer */}
-      <div className="flex-1" />
+      {/* Spacer (SYSPCC-045: el módulo de almacén pone aquí su selector) */}
+      <div className="flex-1 min-w-0">{leading}</div>
 
       {/* Notification bell */}
       <button

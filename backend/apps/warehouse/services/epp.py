@@ -9,6 +9,7 @@ request (RQ) status.
 import logging
 
 from apps.warehouse.services import movements as movements_svc
+from apps.warehouse.services.access import ensure_can_operate
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +32,7 @@ def requires_integer_quantity(unit: str) -> bool:
 def register_epp_delivery(
     *,
     items: list,
-    warehouse: str,
+    warehouse,
     voucher_number: str = '',
     movement_date,
     registered_by,
@@ -59,6 +60,10 @@ def register_epp_delivery(
     given = [bool(personal), bool((recipient_name or '').strip()), bool((internal_destination or '').strip())]
     if sum(given) != 1:
         raise RecipientError('Indique un solo destinatario: trabajador, texto libre o destino interno.')
+
+    # Checked here too: the voucher lookup below must not answer about a foreign warehouse.
+    warehouse = movements_svc.as_warehouse(warehouse, project_id)
+    ensure_can_operate(registered_by, warehouse)
 
     # SYSPCC-041: the physical vale is optional (the system assigns the guide GR-AAAA-NNNNNN). The
     # duplicate check only applies when one is given.

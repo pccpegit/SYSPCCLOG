@@ -17,7 +17,8 @@ from decimal import Decimal
 import pytest
 from django.db import IntegrityError, transaction
 
-from apps.core.enums import ItemTypeChoices, WarehouseOriginChoices
+from apps.core.enums import ItemTypeChoices, RoleChoices, WarehouseOriginChoices
+from apps.core.models import UserRole
 from apps.warehouse.models import Inventory, InventoryStock
 from apps.warehouse.services import movements as warehouse_svc
 
@@ -43,6 +44,13 @@ def stocked_item(db, inventory_item):
         quantity=Decimal('10.000'),
     )
     return inventory_item
+
+
+@pytest.fixture
+def user(user):
+    """SYSPCC-045: the services check that the actor operates the warehouse."""
+    UserRole.objects.create(user=user, role=RoleChoices.CENTRAL_WAREHOUSE)
+    return user
 
 
 @pytest.mark.django_db

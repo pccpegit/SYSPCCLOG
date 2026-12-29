@@ -21,10 +21,24 @@ from django.db.models.functions import Length
 from django.utils import timezone
 
 from apps.core.models import User
-from apps.warehouse.models import Inventory, InventoryStock, InventoryMovement, MovementGroup
+from apps.core.enums import WarehouseKindChoices, WarehouseOriginChoices
+from apps.warehouse.models import Inventory, InventoryStock, InventoryMovement, MovementGroup, Warehouse
 from apps.warehouse.models.inventory import MAX_STOCK_QUANTITY
 from apps.warehouse.services.guides import next_guide_number
-from apps.warehouse.services.scope import get_or_create_stock, resolve_legacy_warehouse
+from apps.warehouse.services.access import (
+    FloorTransferCentralOnly,
+    WarehouseInactive,
+    WarehouseNotFound,
+    ensure_can_operate,
+)
+from apps.warehouse.services.scope import (
+    document_rows_q,
+    find_legacy_warehouse,
+    get_central_warehouse,
+    get_or_create_stock,
+    legacy_stock_key,
+    lock_warehouse_shared,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +138,38 @@ def _get_or_create_stock(inventory, warehouse_obj, project_id=None) -> Inventory
     return get_or_create_stock(inventory, warehouse_obj, project_id)[0]
 
 
+def as_warehouse(warehouse, project_id=None) -> Warehouse:
+    """
+    The ``Warehouse`` of a service call. The API always passes a resolved instance; a legacy code
+    (``'CENTRAL'``, ``'SITE'``...) is accepted from internal callers and only finds warehouses that
+    already exist: a ``project`` never creates one (SYSPCC-045).
+    """
+    if isinstance(warehouse, Warehouse):
+        return warehouse
+    if warehouse == WarehouseOriginChoices.CENTRAL:
+        return get_central_warehouse()
+    found = find_legacy_warehouse(warehouse, project_id)
+    if found is None:
+        raise WarehouseNotFound()
+    return found
+
+
+def _prepare_write(user, warehouse, project_id) -> tuple:
+    """
+    ``(Warehouse, legacy code, project_id)`` of a stock write: the user must operate the warehouse
+    and, in a project warehouse, the movement belongs to that project whatever the caller said.
+    """
+    warehouse_obj = as_warehouse(warehouse, project_id)
+    ensure_can_operate(user, warehouse_obj)
+    # Serialized with a deactivation. The Central cannot be deactivated (and its stock may
+    # already be locked by an RQ delivery): no lock there.
+    if warehouse_obj.kind != WarehouseKindChoices.CENTRAL and not lock_warehouse_shared(warehouse_obj):
+        raise WarehouseInactive()
+    if warehouse_obj.kind == WarehouseKindChoices.PROJECT:
+        project_id = warehouse_obj.project_id
+    return warehouse_obj, legacy_stock_key(warehouse_obj)['warehouse_type'], project_id
+
+
 def _upload_group_pdf_sync(group_id: int) -> None:
     """
     Generate PDF and upload to OneDrive synchronously.
@@ -197,7 +243,7 @@ class DuplicateExitError(Exception):
     message = DUPLICATE_EXIT_MESSAGE
 
 
-def _recent_duplicate_exit_exists(*, registered_by, warehouse, project_id, destination_type,
+def _recent_duplicate_exit_exists(*, registered_by, warehouse_obj, project_id, destination_type,
                                   destination_detail, destination_personal_id, wanted) -> bool:
     """
     ¿El MISMO usuario registró hace menos de 15 s una salida LIBRE (sin RQ) al mismo destino con
@@ -208,7 +254,8 @@ def _recent_duplicate_exit_exists(*, registered_by, warehouse, project_id, desti
     recent = (
         MovementGroup.objects
         .filter(
-            movement_type='EXIT', registered_by=registered_by, warehouse=warehouse, project_id=project_id,
+            movement_type='EXIT', registered_by=registered_by, warehouse_obj=warehouse_obj,
+            project_id=project_id,
             destination_type=destination_type, destination_detail=destination_detail or '',
             destination_personal_id=destination_personal_id,
             created_at__gte=timezone.now() - DUPLICATE_EXIT_WINDOW,
@@ -229,21 +276,21 @@ def _recent_duplicate_exit_exists(*, registered_by, warehouse, project_id, desti
     return False
 
 
-def find_duplicate_voucher(warehouse: str, voucher_number: str) -> bool:
+def find_duplicate_voucher(warehouse: Warehouse, voucher_number: str) -> bool:
     """True when an EXIT vale with this physical number already exists in the warehouse."""
     if not voucher_number:
         return False
     # iexact: the movements list filters by ``voucher_number__iexact``, so 'S-12' and 's-12' are
     # the same physical vale.
     return MovementGroup.objects.filter(
-        movement_type='EXIT', warehouse=warehouse, voucher_number__iexact=voucher_number.strip(),
+        document_rows_q([warehouse]), movement_type='EXIT', voucher_number__iexact=voucher_number.strip(),
     ).exists()
 
 
 @transaction.atomic
 def register_entry_batch(
     items_data: list,
-    warehouse: str,
+    warehouse,
     project_id,
     source_type: str,
     supplier_name: str,
@@ -285,7 +332,7 @@ def register_entry_batch(
         'destination_personal_id': destination_personal_id,
     }
 
-    warehouse_obj = resolve_legacy_warehouse(warehouse, project_id)
+    warehouse_obj, warehouse, project_id = _prepare_write(registered_by, warehouse, project_id)
 
     group = MovementGroup.objects.create(
         group_number=_generate_group_number('ENTRY'),
@@ -356,7 +403,7 @@ def register_entry_batch(
 @transaction.atomic
 def register_exit_batch(
     items_data: list,
-    warehouse: str,
+    warehouse,
     project_id,
     destination_type: str,
     destination_detail: str,
@@ -402,6 +449,11 @@ def register_exit_batch(
     (last EXIT number). Taking the counter first serializes the exits, which also makes the EXIT vale
     number race-free.
     """
+    warehouse_obj, warehouse, project_id = _prepare_write(registered_by, warehouse, project_id)
+    # Fase 2 layout: moving material between floors only exists in the Central.
+    if destination_type == 'TRANSFER_OUT' and warehouse_obj.kind != WarehouseKindChoices.CENTRAL:
+        raise FloorTransferCentralOnly()
+
     requested_by = (
         User.objects.filter(pk=requested_by_id).first() if requested_by_id else None
     )
@@ -433,7 +485,6 @@ def register_exit_batch(
             + Decimal(str(item_data['quantity']))
         )
 
-    warehouse_obj = resolve_legacy_warehouse(warehouse, project_id)
     locked_stocks: dict[int, InventoryStock] = {}
     for inv_id in sorted(requested_by_inventory):
         inventory = Inventory.objects.get(pk=inv_id)
@@ -450,7 +501,7 @@ def register_exit_batch(
     # Double-submit defence, under the stock locks taken above (a concurrent identical request waits
     # for them and sees this one committed) and BEFORE a number is taken.
     if reject_recent_duplicate and _recent_duplicate_exit_exists(
-        registered_by=registered_by, warehouse=warehouse, project_id=project_id,
+        registered_by=registered_by, warehouse_obj=warehouse_obj, project_id=project_id,
         destination_type=destination_type, destination_detail=destination_detail,
         destination_personal_id=destination_personal_id,
         wanted={inv_id: qty for inv_id, qty in requested_by_inventory.items()},
@@ -532,7 +583,7 @@ def register_exit_batch(
 def register_entry(
     inventory: Inventory,
     quantity,
-    warehouse: str,
+    warehouse,
     project_id,
     source_type: str,
     supplier_name: str,
@@ -568,7 +619,7 @@ def register_entry(
 def register_exit(
     inventory: Inventory,
     quantity,
-    warehouse: str,
+    warehouse,
     project_id,
     destination_type: str,
     destination_detail: str,
@@ -605,7 +656,7 @@ def register_exit(
 def register_adjustment(
     inventory: Inventory,
     quantity,  # positive = add, negative = subtract
-    warehouse: str,
+    warehouse,
     project_id,
     notes: str,
     registered_by: User,
@@ -622,7 +673,7 @@ def register_adjustment(
     """
     # Same lock pattern as register_exit_batch: hold a row lock for the duration of
     # the transaction so a concurrent adjustment/exit can't race past this check.
-    warehouse_obj = resolve_legacy_warehouse(warehouse, project_id)
+    warehouse_obj, warehouse, project_id = _prepare_write(registered_by, warehouse, project_id)
     stock = _get_or_create_stock(inventory, warehouse_obj, project_id)
     stock = InventoryStock.objects.select_for_update().get(pk=stock.pk)
 

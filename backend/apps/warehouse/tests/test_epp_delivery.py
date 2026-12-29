@@ -7,6 +7,7 @@ import pytest
 from django.utils import timezone
 
 from apps.core.enums import RoleChoices
+from apps.core.models import UserRole
 from apps.warehouse.models import InventoryMovement, InventoryStock, MovementGroup
 from .conftest import client_for, make_user
 
@@ -183,8 +184,11 @@ class TestEppDeliveryPermissions:
         assert resp.status_code == 403
         assert _stock(epp_item) == Decimal('10')
 
-    def test_site_warehouse_can_deliver_from_site(self, make_item, site_warehouse):
-        item = make_item('EPP1', 'a', stock=4, warehouse='SITE')
+    def test_site_warehouse_can_deliver_from_site(self, make_item, site_warehouse, project, make_stores):
+        make_stores(project)
+        UserRole.objects.filter(user=site_warehouse).update(project=project)
+        item = make_item('EPP1', 'a', stock=None)
+        InventoryStock.objects.create(inventory=item, warehouse_type='SITE', project=project, quantity=4)
         resp = client_for(site_warehouse).post(URL, _body(item, warehouse='SITE'), format='json')
         assert resp.status_code == 201, resp.data
         assert _stock(item, 'SITE') == Decimal('2')

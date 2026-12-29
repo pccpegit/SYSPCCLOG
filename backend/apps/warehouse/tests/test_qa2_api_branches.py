@@ -17,6 +17,8 @@ from apps.warehouse.models import InventoryMovement, MovementGroup
 from apps.warehouse.serializers_imports import MAX_DESTINATION_MAP, MAX_PROJECT_MAP
 from apps.warehouse.services import movements as svc
 
+from .conftest import grant_logistics
+
 from .import_workbooks import D1, standard_workbook
 from .qa_support import IMPORTS, INVENTORY, MOVEMENTS, confirm, snapshot_database, tolerant_client, upload
 
@@ -73,16 +75,20 @@ class TestUnpaginatedLists:
         body = client.get(MOVEMENTS, {'no_page': 'true'}).json()
         assert isinstance(body, list) and len(body) == 30
 
-    def test_movements_no_page_still_honours_the_filters(self, client, make_item, central_warehouse):
+    def test_movements_no_page_still_honours_the_filters(self, client, make_item, central_warehouse, make_stores):
+        make_stores()
+        grant_logistics(central_warehouse)
         item = make_item('EPP000001', 'GUANTE T: L', 'EA')
         _entry(item, 1, central_warehouse, warehouse='CENTRAL')
         _entry(item, 1, central_warehouse, warehouse='SITE')
         body = client.get(MOVEMENTS, {'no_page': 'true', 'warehouse': 'SITE'}).json()
-        assert [m['warehouse'] for m in body] == ['SITE']
+        assert [m['warehouse_code'] for m in body] == ['SITE']
 
 
 class TestSummaryExportWithMovements:
-    def test_the_warehouse_filter_also_limits_the_movement_sheets(self, client, make_item, central_warehouse):
+    def test_the_warehouse_filter_also_limits_the_movement_sheets(self, client, make_item, central_warehouse, make_stores):
+        make_stores()
+        grant_logistics(central_warehouse)
         item = make_item('EPP000001', 'GUANTE T: L', 'EA')
         _entry(item, 7, central_warehouse, warehouse='CENTRAL', when=D1)
         _entry(item, 5, central_warehouse, warehouse='SITE', when=D1)

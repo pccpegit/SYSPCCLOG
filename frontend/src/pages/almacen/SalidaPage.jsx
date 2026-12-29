@@ -7,7 +7,9 @@ import {
   deliverRqItems, downloadGroupPdf, getInventory, getMovements, getRqPicking, registerEppDelivery,
   registerExitBatch,
 } from '../../api/almacen';
-import { useAuth } from '../../context/useAuth';
+import { useActiveWarehouse, useCanHandToPerson, useWarehouseDirtyGuard, useWarehouseErrors } from '../../context/useActiveWarehouse';
+import { RegisteringIn, RequireOperableWarehouse } from '../../components/almacen/scope';
+import { REGISTERING_IN_ID } from '../../components/almacen/registeringIn';
 import { useToast } from '../../context/useToast';
 import useFileDownload from '../../hooks/useFileDownload';
 import useFocusFirstInvalid from '../../hooks/useFocusFirstInvalid';
@@ -20,12 +22,12 @@ import WorkerCombobox from '../../components/almacen/WorkerCombobox';
 import { LocationChip } from '../../components/almacen/chips';
 import { Banner, Card, ErrorBlock, Field, FocusHeading, LoadingBlock, PageHeader } from '../../components/almacen/ui';
 import { btnPrimary, btnSecondary, inputCls } from '../../components/almacen/uiStyles';
-import { COUNTER_ROLES } from '../../data/almacenRoles';
-import { EXIT_MODES, WAREHOUSES } from '../../data/almacenConstants';
+import { EXIT_MODES } from '../../data/almacenConstants';
 import {
-  availableStock, compact, countErrors, describeExitError, formatISODate, formatQty, hasAnyRole, localISODate, nextLineId,
+  compact, countErrors, describeExitError, formatISODate, formatQty, localISODate, nextLineId, scopeStock,
   stockShortageMessage, validateMovementDate, validateQuantity,
 } from '../../utils/almacen';
+import { warehouseErrorCode } from '../../utils/warehouseErrors';
 import {
   NOTES_MAX_LENGTH, RQ_STAGE_LABELS, describeDeliveryError, describePickingLoadError, initRqSelection,
   mergeRqSelection, roleList, validateRqSelection,
@@ -41,6 +43,7 @@ const DESTINATION_PLACEHOLDER = {
 
 /** Aviso informativo: última entrega del ítem al trabajador elegido (solo si está vinculado a Personal). */
 function LastDelivery({ workerId, item }) {
+  const { activeId } = useActiveWarehouse();
   const [info, setInfo] = useState({ key: '', text: '' });
   const key = workerId && item ? `${workerId}:${item.id}` : '';
 
@@ -51,7 +54,7 @@ function LastDelivery({ workerId, item }) {
       try {
         const res = await getMovements({
           destination_personal: workerId, movement_type: 'EXIT', search: item.product_code, page_size: 1,
-        });
+        }, activeId);
         const last = (res?.data?.results ?? [])[0];
         const text = last
           ? `Última entrega de este ítem al trabajador: ${last.movement_date ? formatISODate(last.movement_date) : 'sin fecha'} (${formatQty(last.quantity)} ${last.inventory_unit ?? ''})`.trim()
@@ -62,7 +65,7 @@ function LastDelivery({ workerId, item }) {
       }
     })();
     return () => { alive = false; };
-  }, [key, workerId, item]);
+  }, [key, workerId, item, activeId]);
 
   if (!key || info.key !== key || !info.text) return null;
   return (
@@ -73,26 +76,33 @@ function LastDelivery({ workerId, item }) {
 }
 
 export default function SalidaPage() {
+  return (
+    <RequireOperableWarehouse action="un egreso">
+      <SalidaForm />
+    </RequireOperableWarehouse>
+  );
+}
+
+function SalidaForm() {
+  const { activeId, isCentral, scopeName } = useActiveWarehouse();
+  const { describe, describeDownload, check } = useWarehouseErrors();
   const navigate = useNavigate();
   const { showToast } = useToast();
-  const { userRoles } = useAuth();
   const [searchParams] = useSearchParams();
   const preselected = searchParams.get('item') ?? '';
   const download = useFileDownload();
 
-  const canCounter = hasAnyRole(userRoles, COUNTER_ROLES);
-  const siteOnly = canCounter && !userRoles.includes('CENTRAL_WAREHOUSE');
+  const canCounter = useCanHandToPerson();
   const modes = canCounter ? EXIT_MODES : EXIT_MODES.filter((m) => m.value !== 'EMPLOYEE');
 
   const makeHeader = useCallback(() => ({
     mode: modes[0].value,
     movement_date: localISODate(),
-    warehouse: siteOnly ? 'SITE' : 'CENTRAL',
     worker: null,
     destination_detail: '',
     requested_by: '',
     notes: '',
-  }), [modes, siteOnly]);
+  }), [modes]);
 
   const [header, setHeader] = useState(makeHeader);
   const [lines, setLines] = useState(() => [newLine(preselected)]);
@@ -124,13 +134,14 @@ export default function SalidaPage() {
 
   const loadCatalog = useCallback(async () => {
     try {
-      const res = await getInventory({ no_page: true });
+      const res = await getInventory({ no_page: true }, activeId);
       const data = res.data?.results ?? res.data ?? [];
       setCatalog({ status: 'ready', items: Array.isArray(data) ? data : [] });
-    } catch {
+    } catch (err) {
+      check(err);
       setCatalog({ status: 'error', items: [] });
     }
-  }, []);
+  }, [activeId, check]);
 
   useEffect(() => {
     const timer = setTimeout(loadCatalog, 0);
@@ -210,8 +221,6 @@ export default function SalidaPage() {
     if (line.inventory && Number(line.quantity) > 0) addLine();
   };
 
-  const stockOf = useCallback((item) => availableStock(item, header.warehouse), [header.warehouse]);
-
   // Stock insuficiente en vivo: la cantidad total pedida de cada ítem contra lo disponible.
   const requestedByItem = {};
   lines.forEach((l) => {
@@ -223,7 +232,7 @@ export default function SalidaPage() {
     const item = itemById(line.inventory);
     if (!item || !(Number(line.quantity) > 0)) return '';
     const requested = requestedByItem[line.inventory];
-    const available = stockOf(item);
+    const available = scopeStock(item);
     return requested > available ? stockShortageMessage(item.product_code, available, requested) : '';
   };
   const hasShortage = lines.some((l) => shortage(l));
@@ -255,7 +264,7 @@ export default function SalidaPage() {
 
   const send = async () => {
     const items = lines.map((l) => ({ inventory: Number(l.inventory), quantity: Number(l.quantity) }));
-    const common = { warehouse: header.warehouse, movement_date: header.movement_date, items };
+    const common = { movement_date: header.movement_date, items };
 
     if (employee) {
       // Un trabajador siempre va por la entrega de EPP; el N° de guía lo genera el servidor.
@@ -264,7 +273,7 @@ export default function SalidaPage() {
         ...common,
         recipient: worker.kind === 'personal' ? { personal: worker.id } : { name: worker.name },
         ...compact({ notes: header.notes }),
-      });
+      }, activeId);
     }
     const requestedBy = header.requested_by.trim();
     const notes = [requestedBy && `Solicitado por: ${requestedBy}`, header.notes.trim()].filter(Boolean).join('. ');
@@ -273,7 +282,7 @@ export default function SalidaPage() {
       destination_type: header.mode,
       destination_detail: header.destination_detail.trim(),
       ...compact({ notes }),
-    });
+    }, activeId);
   };
 
   /** Aviso pasajero: «Egreso registrado. Guía GR-…» (o el vale interno si el servidor no mandó guía). */
@@ -309,7 +318,7 @@ export default function SalidaPage() {
       announce(employee ? 'Entrega registrada' : 'Egreso registrado', guideNumber, groupNumber);
       loadCatalog();
       if (another) {
-        setHeader((prev) => ({ ...makeHeader(), movement_date: prev.movement_date, warehouse: prev.warehouse, mode: prev.mode }));
+        setHeader((prev) => ({ ...makeHeader(), movement_date: prev.movement_date, mode: prev.mode }));
         setLines([newLine()]);
         setErrors({});
         setTimeout(() => document.getElementById('exit-worker')?.focus(), 0);
@@ -327,7 +336,8 @@ export default function SalidaPage() {
     } catch (err) {
       // Además del aviso pasajero, queda un mensaje fijo junto a los botones hasta el próximo intento.
       const failure = describeExitError(err);
-      const { message } = failure;
+      // Los errores de almacén del contrato mandan sobre el texto genérico del egreso.
+      const message = warehouseErrorCode(err) ? describe(err, failure.message) : failure.message;
       setSubmitError(message);
       setDuplicateExit(failure.duplicate);
       showToast({ type: 'error', message, duration: 8000 });
@@ -383,6 +393,7 @@ export default function SalidaPage() {
       });
     } catch (err) {
       const d = describeDeliveryError(err);
+      if (warehouseErrorCode(err)) d.message = describe(err, d.message);
       setRqLineErrors(d.lineErrors);
       if (d.fieldErrors.movement_date) setErrors((prev) => ({ ...prev, movement_date: d.fieldErrors.movement_date }));
       if (d.minDate) setMinDate(d.minDate);
@@ -444,6 +455,8 @@ export default function SalidaPage() {
     else reset();
   };
 
+  useWarehouseDirtyGuard(dirty && !result);
+
   if (result) {
     return (
       <div className="max-w-lg mx-auto mt-8 sm:mt-16">
@@ -452,6 +465,7 @@ export default function SalidaPage() {
             <CheckCircle size={32} className="text-rose-500" aria-hidden="true" />
           </div>
           <FocusHeading>{result.employee || result.rq ? 'Entrega registrada' : 'Egreso registrado'}</FocusHeading>
+          <p className="text-sm text-gray-600 mb-1">Almacén: <strong>{scopeName}</strong></p>
           <p className="text-sm text-gray-600">
             {result.count} {result.count === 1 ? 'ítem' : 'ítems'}
             {result.rq && <> del requerimiento <strong className="font-mono">{result.rq.number}</strong></>}.
@@ -483,7 +497,7 @@ export default function SalidaPage() {
             {result.groupId && (
               <button
                 type="button"
-                onClick={() => download.run(() => downloadGroupPdf(result.groupId), `${result.guideNumber || result.groupNumber || 'vale'}.pdf`, 'No se pudo descargar el PDF. Intente nuevamente.')}
+                onClick={() => download.run(() => downloadGroupPdf(result.groupId), `${result.guideNumber || result.groupNumber || 'vale'}.pdf`, (err) => describeDownload(err, 'No se pudo descargar el PDF. Intente nuevamente.'))}
                 aria-disabled={download.busy}
                 className={`${btnSecondary} flex-1`}
               >
@@ -508,11 +522,18 @@ export default function SalidaPage() {
       />
 
       <form ref={formRef} onSubmit={(e) => { e.preventDefault(); submit(); }} noValidate className="space-y-5">
+        <RegisteringIn />
+
         <Card className="p-5 sm:p-7 space-y-5">
-          {!siteOnly && (
+          {/* Las entregas de un RQ salen siempre del Almacén Central. */}
+          {isCentral && (
             <Field label="RQ pendiente por entregar (opcional)" id="exit-rq">
               <RqCombobox value={rq} onChange={chooseRq} disabled={saving} />
             </Field>
+          )}
+
+          {!canCounter && (
+            <Banner tone="blue">Las entregas a trabajadores las registra el almacenero de este almacén.</Banner>
           )}
 
           {!rq && (
@@ -545,15 +566,6 @@ export default function SalidaPage() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
             <Field label="Fecha" required error={errors.movement_date}>
               <input type="date" value={header.movement_date} min={rq ? minDate || undefined : undefined} max={localISODate()} onChange={setH('movement_date')} className={inputCls(!!errors.movement_date)} />
-            </Field>
-            <Field
-              label="Almacén"
-              required
-              hint={rq ? 'La entrega de un requerimiento sale siempre del Almacén Central.' : undefined}
-            >
-              <select value={rq ? 'CENTRAL' : header.warehouse} onChange={setH('warehouse')} disabled={siteOnly || Boolean(rq)} className={inputCls()}>
-                {WAREHOUSES.map((w) => <option key={w.value} value={w.value}>{w.label}</option>)}
-              </select>
             </Field>
           </div>
           {dateCheck.warning && <Banner tone="amber" live>{dateCheck.warning}</Banner>}
@@ -644,7 +656,7 @@ export default function SalidaPage() {
                 const item = itemById(line.inventory);
                 const lineErr = errors.lines?.[line.id] ?? {};
                 const short = shortage(line);
-                const available = item ? stockOf(item) : 0;
+                const available = item ? scopeStock(item) : 0;
                 return (
                   <li key={line.id} className="rounded-xl border border-gray-100 bg-gray-50 p-4">
                     <div role="group" aria-label={`Ítem ${idx + 1}`} className="flex gap-3 items-start">
@@ -654,7 +666,7 @@ export default function SalidaPage() {
                             items={catalog.items}
                             value={line.inventory}
                             requireStock
-                            getStock={stockOf}
+                            getStock={scopeStock}
                             onChange={(v) => updateLine(line.id, 'inventory', v)}
                           />
                         </Field>
@@ -670,7 +682,7 @@ export default function SalidaPage() {
                                 Disponible: <strong className={`tabular-nums ${available > 0 ? 'text-gray-900' : 'text-red-600 dark:text-red-400'}`}>{formatQty(available)}</strong>
                                 {item.unit ? ` ${item.unit}` : ''}
                               </p>
-                              <p className="text-xs text-gray-600 flex items-center gap-1.5">Ubicación: <LocationChip item={item} /></p>
+                              {isCentral && <p className="text-xs text-gray-600 flex items-center gap-1.5">Ubicación: <LocationChip item={item} /></p>}
                             </div>
                           )}
                         </div>
@@ -729,6 +741,7 @@ export default function SalidaPage() {
             <button
               type="button"
               onClick={() => submit({ another: true })}
+              aria-describedby={REGISTERING_IN_ID}
               aria-disabled={submitBlocked}
               className={btnSecondary}
             >
@@ -737,6 +750,7 @@ export default function SalidaPage() {
           )}
           <button
             type="submit"
+            aria-describedby={REGISTERING_IN_ID}
             aria-disabled={submitBlocked}
             className={`${btnPrimary} sm:ml-auto`}
           >
@@ -755,7 +769,7 @@ export default function SalidaPage() {
             Esta entrega se registra contra el requerimiento: descuenta lo pendiente y actualiza su avance en el Master de RQ.
             No cambia el estado del flujo.
           </p>
-        ) : (
+        ) : isCentral && (
           <p className="text-xs text-gray-500">
             Las entregas de EPP no cambian el estado de ningún RQ. Para despachar un RQ, elíjalo arriba o use{' '}
             <Link to="/almacen/pendientes" className="font-semibold underline">RQ Pendientes</Link>.

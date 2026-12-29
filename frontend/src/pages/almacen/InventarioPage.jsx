@@ -7,11 +7,13 @@ import {
   getInventory, getCategories, getSummary, getMovementSummary, exportInventory,
 } from '../../api/almacen';
 import { useAuth } from '../../context/useAuth';
+import { useActiveWarehouse, useWarehouseErrors } from '../../context/useActiveWarehouse';
+import { ScopeNote } from '../../components/almacen/scope';
 import useFileDownload from '../../hooks/useFileDownload';
 import useFilterAnnouncer from '../../hooks/useFilterAnnouncer';
-import { ASSIGN_LOCATION_ROLES, IMPORT_ROLES } from '../../data/almacenRoles';
+import { ASSIGN_LOCATION_ROLES, IMPORT_ROLES, LOCATION_CENTRAL_TEXT } from '../../data/almacenRoles';
 import { FLOOR_OPTIONS, ITEM_TYPE_COLORS, ITEM_TYPE_LABELS } from '../../data/almacenConstants';
-import { formatQty, hasAnyRole } from '../../utils/almacen';
+import { formatQty, scopeStock, hasAnyRole } from '../../utils/almacen';
 import { ucFirst } from '../../utils/format';
 import AssignLocationModal from '../../components/almacen/AssignLocationModal';
 import ItemFormModal from '../../components/almacen/ItemFormModal';
@@ -54,8 +56,12 @@ export default function InventarioPage() {
   const routerLocation = useLocation();
   const [searchParams] = useSearchParams();
   const { userRoles } = useAuth();
-  const canAssign = hasAnyRole(userRoles, ASSIGN_LOCATION_ROLES);
-  const canImport = hasAnyRole(userRoles, IMPORT_ROLES);
+  const { activeId, isCentral, isAll } = useActiveWarehouse();
+  const { check, describeDownload } = useWarehouseErrors();
+  const canAssign = isCentral && hasAnyRole(userRoles, ASSIGN_LOCATION_ROLES);
+  const canImport = isCentral && hasAnyRole(userRoles, IMPORT_ROLES);
+  // La ubicación por pabellón es del Almacén Central; el stock mínimo solo se vigila allí.
+  const showLocation = isCentral || isAll;
   const download = useFileDownload();
 
   const [list, setList] = useState({ status: 'loading', items: [], total: 0 });
@@ -65,11 +71,12 @@ export default function InventarioPage() {
 
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('');
-  const [stockState, setStockState] = useState(
-    routerLocation.state?.lowStock ? 'low' : (searchParams.get('estado') ?? ''),
-  );
-  const [floor, setFloor] = useState(searchParams.get('piso') ?? '');
-  const [pendingOnly, setPendingOnly] = useState(searchParams.get('pendientes') === '1');
+  const [stockState, setStockState] = useState(() => {
+    const wanted = routerLocation.state?.lowStock ? 'low' : (searchParams.get('estado') ?? '');
+    return wanted === 'low' && !isCentral ? '' : wanted;
+  });
+  const [floor, setFloor] = useState(showLocation ? searchParams.get('piso') ?? '' : '');
+  const [pendingOnly, setPendingOnly] = useState(showLocation && searchParams.get('pendientes') === '1');
   const [page, setPage] = useState(1);
 
   const [selected, setSelected] = useState(() => new Set());
@@ -103,7 +110,7 @@ export default function InventarioPage() {
 
   useEffect(() => {
     let alive = true;
-    Promise.allSettled([getSummary(), getMovementSummary({ page_size: 1 })]).then(([summary, units]) => {
+    Promise.allSettled([getSummary(activeId), getMovementSummary({ page_size: 1 }, activeId)]).then(([summary, units]) => {
       if (!alive) return;
       setKpis({
         totalItems: summary.status === 'fulfilled' ? summary.value.data?.total_items : null,
@@ -113,7 +120,7 @@ export default function InventarioPage() {
       });
     });
     return () => { alive = false; };
-  }, [reloadKey]);
+  }, [reloadKey, activeId]);
 
   // ── Listado ───────────────────────────────────────────────────────────────
   const fetchItems = useCallback(async () => {
@@ -123,7 +130,7 @@ export default function InventarioPage() {
       const res = await getInventory({
         page, page_size: PAGE_SIZE,
         ...buildFilterParams({ search, category, stockState, floor, pendingOnly }),
-      });
+      }, activeId);
       if (seq !== requestSeq.current) return;
       const data = res.data?.results ?? res.data ?? [];
       const items = Array.isArray(data) ? data : [];
@@ -133,10 +140,11 @@ export default function InventarioPage() {
         const first = items.find(isPending);
         if (first) setAssignItems([first]);
       }
-    } catch {
+    } catch (err) {
+      check(err);
       if (seq === requestSeq.current) setList({ status: 'error', items: [], total: 0 });
     }
-  }, [page, search, category, stockState, floor, pendingOnly, canAssign]);
+  }, [page, search, category, stockState, floor, pendingOnly, canAssign, activeId, check]);
 
   useEffect(() => {
     const timer = setTimeout(fetchItems, search ? 400 : 0);
@@ -184,7 +192,7 @@ export default function InventarioPage() {
         kpis.totalItems != null && `${formatQty(kpis.totalItems)} ${kpis.totalItems === 1 ? 'ítem' : 'ítems'}`,
         kpis.units != null && `${formatQty(kpis.units)} unidades`,
         kpis.zeroStock != null && `${formatQty(kpis.zeroStock)} sin stock`,
-        kpis.pending != null && `${formatQty(kpis.pending)} pendientes de ubicar`,
+        showLocation && kpis.pending != null && `${formatQty(kpis.pending)} pendientes de ubicar`,
       ].filter(Boolean).join(' · ')
     : 'Cargando…';
 
@@ -199,9 +207,9 @@ export default function InventarioPage() {
               <button
                 type="button"
                 onClick={() => download.run(
-                  () => exportInventory(buildFilterParams(filters)),
+                  () => exportInventory(buildFilterParams(filters), activeId),
                   'inventario.xlsx',
-                  'No se pudo exportar el inventario. Intente nuevamente.',
+                  (err) => describeDownload(err, 'No se pudo exportar el inventario. Intente nuevamente.'),
                 )}
                 aria-disabled={download.busy}
                 className={btnSecondary}
@@ -220,6 +228,8 @@ export default function InventarioPage() {
             </>
           )}
         />
+
+        <ScopeNote />
 
         {canAssign && kpis?.pending > 0 && (
           <Banner tone="amber">
@@ -262,25 +272,29 @@ export default function InventarioPage() {
             <div className="md:col-span-2">
               <label htmlFor="inv-stock" className="block text-xs font-semibold text-gray-600 mb-1.5 font-display">Estado de stock</label>
               <select id="inv-stock" value={stockState} onChange={(e) => changeFilter(setStockState)(e.target.value)} className={inputCls()}>
-                {STOCK_STATES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+                {STOCK_STATES.filter((s) => isCentral || s.value !== 'low').map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
               </select>
             </div>
-            <div className="md:col-span-2">
-              <label htmlFor="inv-floor" className="block text-xs font-semibold text-gray-600 mb-1.5 font-display">Piso</label>
-              <select id="inv-floor" value={floor} onChange={(e) => changeFilter(setFloor)(e.target.value)} className={inputCls()}>
-                <option value="">Todos</option>
-                {FLOOR_OPTIONS.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
-              </select>
-            </div>
-            <label className="md:col-span-2 flex items-center gap-2 min-h-11 px-3.5 rounded-xl border border-gray-200 bg-gray-50 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={pendingOnly}
-                onChange={(e) => changeFilter(setPendingOnly)(e.target.checked)}
-                className="w-4 h-4 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500"
-              />
-              <span className="text-sm text-gray-700">Solo pendientes de ubicar</span>
-            </label>
+            {showLocation && (
+              <>
+                <div className="md:col-span-2">
+                  <label htmlFor="inv-floor" className="block text-xs font-semibold text-gray-600 mb-1.5 font-display">Piso</label>
+                  <select id="inv-floor" value={floor} onChange={(e) => changeFilter(setFloor)(e.target.value)} className={inputCls()}>
+                    <option value="">Todos</option>
+                    {FLOOR_OPTIONS.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
+                  </select>
+                </div>
+                <label className="md:col-span-2 flex items-center gap-2 min-h-11 px-3.5 rounded-xl border border-gray-200 bg-gray-50 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={pendingOnly}
+                    onChange={(e) => changeFilter(setPendingOnly)(e.target.checked)}
+                    className="w-4 h-4 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500"
+                  />
+                  <span className="text-sm text-gray-700">Solo pendientes de ubicar</span>
+                </label>
+              </>
+            )}
           </div>
         </Card>
 
@@ -335,14 +349,14 @@ export default function InventarioPage() {
                     <th scope="col" className={`${thCls} hidden md:table-cell`}>Unidad</th>
                     <th scope="col" className={`${thCls} hidden lg:table-cell`}>Categoría</th>
                     <th scope="col" className={`${thCls} text-right`}>Stock</th>
-                    <th scope="col" className={thCls}>Ubicación</th>
+                    {showLocation && <th scope="col" className={thCls}>Ubicación</th>}
                     <th scope="col" className={thCls}>Estado</th>
                     <th scope="col" className="px-3 py-3"><span className="sr-only">Acciones</span></th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100">
                   {list.items.map((item) => {
-                    const stock = Number(item.total_stock ?? 0);
+                    const stock = scopeStock(item);
                     const typeColor = ITEM_TYPE_COLORS[item.item_type] ?? ITEM_TYPE_COLORS.MATERIAL;
                     return (
                       <tr
@@ -381,8 +395,8 @@ export default function InventarioPage() {
                           </span>
                         </td>
                         <td className="px-4 py-3 text-right text-base font-bold text-gray-900 tabular-nums">{formatQty(stock)}</td>
-                        <td className="px-4 py-3"><LocationChip item={item} /></td>
-                        <td className="px-4 py-3"><StockStatusChip total={stock} minStock={item.min_stock} /></td>
+                        {showLocation && <td className="px-4 py-3"><LocationChip item={item} /></td>}
+                        <td className="px-4 py-3"><StockStatusChip total={stock} minStock={isCentral ? item.min_stock : 0} /></td>
                         <td className="px-3 py-3 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                           {canAssign && (
                             <button
@@ -425,6 +439,7 @@ export default function InventarioPage() {
         <ItemFormModal
           categories={categories}
           canAssignLocation={canAssign}
+          {...(!isCentral && { permissionText: LOCATION_CENTRAL_TEXT })}
           onClose={() => setShowForm(false)}
           onSaved={() => { setShowForm(false); refresh(); }}
         />

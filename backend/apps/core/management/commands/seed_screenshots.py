@@ -273,6 +273,21 @@ class Command(BaseCommand):
                     st.quantity = quantity
                     st.save(update_fields=['quantity', 'last_updated'])
                     created_stock += 1
+        # SYSPCC-045: a site keeper only operates the warehouse of its projects. Demo keepers
+        # without project get the first one, whose warehouse exists and holds some stock.
+        keeper_project = Project.objects.order_by('code').first()
+        if keeper_project is not None:
+            keeper_names = [u[0] for u in EXTRA_USERS if u[5] == 'SITE_WAREHOUSE']
+            UserRole.objects.filter(
+                user__username__in=keeper_names, role='SITE_WAREHOUSE', project__isnull=True,
+            ).update(project=keeper_project)
+            keeper_store = resolve_legacy_warehouse('SITE', keeper_project)
+            for inv in Inventory.objects.filter(product_code__startswith='ITM-SS-').order_by('pk')[:5]:
+                st, screated = get_or_create_stock(inv, keeper_store)
+                if screated:
+                    st.quantity = Decimal('25')
+                    st.save(update_fields=['quantity', 'last_updated'])
+                    created_stock += 1
         counts['inventario_nuevo'] = created_inv
         counts['stock_nuevo'] = created_stock
 

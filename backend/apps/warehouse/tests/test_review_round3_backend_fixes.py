@@ -94,8 +94,9 @@ class TestRoleLabelsInMessages:
     def test_storage_denied_message_uses_the_official_label(self):
         assert 'Jefe Logístico' in wh_views.STORAGE_DENIED and 'Jefatura' not in wh_views.STORAGE_DENIED
 
-    def test_the_403_a_site_warehouse_user_gets_names_the_official_label(self, epp_item):
-        user = make_user('site_wh', RoleChoices.SITE_WAREHOUSE)
+    def test_the_403_of_a_location_change_names_the_official_label(self, epp_item):
+        # A coordinator edits the catalog but not locations (a site keeper gets CATALOG_FORBIDDEN).
+        user = make_user('log_coord', RoleChoices.LOGISTICS_COORDINATOR)
         resp = client_for(user).patch(f'{INVENTORY}{epp_item.pk}/', {'location': 'F3-2'}, format='json')
         assert resp.status_code == 403
         assert 'Jefe Logístico' in resp.data['detail']

@@ -1,6 +1,8 @@
 import { render } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../context/ToastContext';
+import { ActiveWarehouseContext } from '../context/contexts';
+import { makeWarehouseContext } from './warehouseFixtures';
 
 /**
  * SYSPCC-018 test helper — wraps a UI tree in the REAL `ToastProvider` (no
@@ -13,10 +15,14 @@ import { ToastProvider } from '../context/ToastContext';
  * to control `currentUser`/`isSuperUser`/etc. per case, instead of driving
  * the real provider's CSRF-bootstrap/`getMe` side effects for every test.
  */
-export function renderWithProviders(ui, { route = '/', initialEntries } = {}) {
+export function renderWithProviders(ui, { route = '/', initialEntries, warehouse } = {}) {
+  // SYSPCC-045: las pantallas de /almacen leen el almacén activo; por defecto es el Central.
+  const value = makeWarehouseContext(warehouse);
   return render(
     <ToastProvider>
-      <MemoryRouter initialEntries={initialEntries ?? [route]}>{ui}</MemoryRouter>
+      <ActiveWarehouseContext.Provider value={value}>
+        <MemoryRouter initialEntries={initialEntries ?? [route]}>{ui}</MemoryRouter>
+      </ActiveWarehouseContext.Provider>
     </ToastProvider>,
   );
 }

@@ -111,16 +111,16 @@ describe('TransferenciaPage — después de registrar', () => {
     renderWithProviders(<TransferenciaPage />);
     await register(user);
     const body = api.registerExitBatch.mock.calls[0][0];
-    expect(body).toMatchObject({ destination_type: 'TRANSFER_OUT', warehouse: 'CENTRAL' });
+    expect(body).toMatchObject({ destination_type: 'TRANSFER_OUT' });
+    expect(api.registerExitBatch.mock.calls[0][1]).toBe(1);
     expect(body.destination_detail).toMatch(/^ALM - /);
     expect(body.internal_transfer).toMatch(/2do piso.*1er piso/);
   });
 
-  it('un rol sin permiso de mostrador no ve la pantalla de transferencia como operable', async () => {
-    useAuth.mockReturnValue({ userRoles: ['SITE_WAREHOUSE'] });
+  it('registra en el almacén activo y lo dice antes de guardar', async () => {
     renderWithProviders(<TransferenciaPage />);
     await ready();
-    // Almacén de Obra solo opera su almacén: el formulario lo deja fijado, igual que Egreso
-    expect(screen.getByLabelText(/^almacén/i)).toHaveValue('SITE');
+    expect(screen.getByRole('group', { name: 'Almacén del registro' })).toHaveTextContent('Registrando en: Almacén Central');
+    expect(screen.queryByRole('combobox', { name: /^almacén/i })).not.toBeInTheDocument();
   });
 });

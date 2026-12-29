@@ -4,10 +4,12 @@ import HRDialog from '../rrhh/HRDialog';
 import { createInventoryItem, getLocationLayout, patchInventoryItem } from '../../api/almacen';
 import { useToast } from '../../context/useToast';
 import useFocusFirstInvalid from '../../hooks/useFocusFirstInvalid';
-import { extractErrorMessage, extractFieldErrors } from '../../utils/apiErrors';
+import { extractFieldErrors } from '../../utils/apiErrors';
 import { FLOOR_OPTIONS, ITEM_TYPES } from '../../data/almacenConstants';
 import { ASSIGN_LOCATION_PERMISSION_TEXT } from '../../data/almacenRoles';
 import { floorLabel } from '../../utils/almacen';
+import { useActiveWarehouse } from '../../context/useActiveWarehouse';
+import { describeWarehouseError, isScopeError } from '../../utils/warehouseErrors';
 import LocationPicker from './LocationPicker';
 import { Banner, Field } from './ui';
 import { btnPrimary, btnSecondary, inputCls } from './uiStyles';
@@ -50,8 +52,9 @@ function formFromItem(item) {
  * «Almacenamiento» es de solo lectura y el piso, la ubicación y el proyecto no se
  * envían, porque el servidor responde 403 si cambian. Es solo UX; el servidor valida.
  */
-export default function ItemFormModal({ item = null, categories = [], canAssignLocation = true, onClose, onSaved }) {
+export default function ItemFormModal({ item = null, categories = [], canAssignLocation = true, permissionText = ASSIGN_LOCATION_PERMISSION_TEXT, onClose, onSaved }) {
   const { showToast } = useToast();
+  const { reload, canManageCatalog } = useActiveWarehouse();
   const editing = Boolean(item);
   const [form, setForm] = useState(() => formFromItem(item));
   const [locationTouched, setLocationTouched] = useState(false);
@@ -122,7 +125,8 @@ export default function ItemFormModal({ item = null, categories = [], canAssignL
       brand: form.brand.trim(),
       model_name: form.model_name.trim(),
       size: form.size.trim(),
-      min_stock: Number(form.min_stock),
+      // El stock mínimo es del catálogo del Central: sin permiso no se envía (403).
+      ...(canManageCatalog && { min_stock: Number(form.min_stock) }),
       order_number: form.order_number.trim(),
       purchase_order_ref: form.purchase_order_ref.trim(),
       packing_list: form.packing_list.trim(),
@@ -152,7 +156,8 @@ export default function ItemFormModal({ item = null, categories = [], canAssignL
         setFormError('Revise los campos marcados.');
         focusFirstInvalid();
       } else {
-        setFormError(extractErrorMessage(err, 'No se pudo guardar el ítem. Intente nuevamente.'));
+        if (isScopeError(err)) reload();
+        setFormError(describeWarehouseError(err, 'No se pudo guardar el ítem. Intente nuevamente.'));
       }
     } finally {
       inFlight.current = false;
@@ -219,9 +224,11 @@ export default function ItemFormModal({ item = null, categories = [], canAssignL
           <Field label="Modelo" error={errors.model_name}>
             <input value={form.model_name} onChange={set('model_name')} className={inputCls(!!errors.model_name)} />
           </Field>
-          <Field label="Stock mínimo" error={errors.min_stock}>
-            <input type="number" min="0" step="any" value={form.min_stock} onChange={set('min_stock')} className={inputCls(!!errors.min_stock)} />
-          </Field>
+          {canManageCatalog && (
+            <Field label="Stock mínimo" error={errors.min_stock}>
+              <input type="number" min="0" step="any" value={form.min_stock} onChange={set('min_stock')} className={inputCls(!!errors.min_stock)} />
+            </Field>
+          )}
         </div>
 
         <fieldset className="space-y-3 rounded-xl border border-gray-200 p-4">
@@ -269,7 +276,7 @@ export default function ItemFormModal({ item = null, categories = [], canAssignL
                   </dd>
                 </div>
               </dl>
-              <p className="text-xs text-gray-600">{ASSIGN_LOCATION_PERMISSION_TEXT}</p>
+              <p className="text-xs text-gray-600">{permissionText}</p>
             </>
           )}
         </fieldset>

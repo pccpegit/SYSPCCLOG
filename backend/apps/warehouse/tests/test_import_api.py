@@ -126,7 +126,7 @@ class TestUpload:
 
     def test_only_the_central_warehouse_can_be_imported(self, client):
         response = post_upload(client, standard_workbook(), warehouse='SITE')
-        assert response.status_code == 400 and response.json()['code'] == 'warehouse_not_supported'
+        assert response.status_code == 400 and response.json()['code'] == 'CENTRAL_ONLY'
         assert post_upload(client, standard_workbook(), warehouse='NOPE').status_code == 400
 
     def test_update_existing_flag(self, client, make_item):
@@ -326,7 +326,7 @@ ALL_ROLES = [r for r in RoleChoices]
 @pytest.mark.parametrize('role,can_write,can_read', [
     (RoleChoices.CENTRAL_WAREHOUSE, True, True),
     (RoleChoices.LOGISTICS_CHIEF, True, True),
-    (RoleChoices.SITE_WAREHOUSE, False, True),
+    (RoleChoices.SITE_WAREHOUSE, False, True),     # SYSPCC-045: list only, imports are of the Central
     (RoleChoices.LOGISTICS_SUPERVISOR, False, True),
     (RoleChoices.LOGISTICS_COORDINATOR, False, True),
     (RoleChoices.REQUESTER, False, False),
@@ -343,9 +343,10 @@ class TestPermissionMatrix:
         client = client_for(make_user(f'u_{role.lower()}', role))
         read_status = 200 if can_read else 403
         assert client.get(API).status_code == read_status
-        assert client.get(f"{API}{existing['id']}/").status_code == read_status
-        assert client.get(f"{API}{existing['id']}/problems/").status_code == read_status
-        assert client.get(f"{API}{existing['id']}/problems/export/").status_code == read_status
+        object_status = 404 if role == RoleChoices.SITE_WAREHOUSE else read_status
+        assert client.get(f"{API}{existing['id']}/").status_code == object_status
+        assert client.get(f"{API}{existing['id']}/problems/").status_code == object_status
+        assert client.get(f"{API}{existing['id']}/problems/export/").status_code == object_status
         assert client.get(f'{API}template/').status_code == read_status
 
         write = post_upload(client, build_workbook(catalog=[catalog_row('EPP9', 'Y')]))

@@ -6,7 +6,9 @@ import {
 } from 'lucide-react';
 import { getAlerts, getMovementSummary, getMovements, getSummary } from '../../api/almacen';
 import { useAuth } from '../../context/useAuth';
-import { ASSIGN_LOCATION_ROLES, COUNTER_ROLES, IMPORT_ROLES } from '../../data/almacenRoles';
+import { useActiveWarehouse, useCanHandToPerson, useWarehouseErrors } from '../../context/useActiveWarehouse';
+import { ScopeNote } from '../../components/almacen/scope';
+import { ASSIGN_LOCATION_ROLES, IMPORT_ROLES } from '../../data/almacenRoles';
 import { addDaysISO, formatQty, hasAnyRole, localISODate } from '../../utils/almacen';
 import { Banner, Card, EmptyBlock, ErrorBlock, PageHeader } from '../../components/almacen/ui';
 import { TONES, btnPrimary } from '../../components/almacen/uiStyles';
@@ -119,9 +121,12 @@ function AlertTable({ title, tone, icon, rows, to, emptyText, loading = false })
 
 export default function AlmacenDashboardPage() {
   const { userRoles } = useAuth();
-  const canCounter = hasAnyRole(userRoles, COUNTER_ROLES);
+  const canCounter = useCanHandToPerson();
   const canImport = hasAnyRole(userRoles, IMPORT_ROLES);
-  const canAssign = hasAnyRole(userRoles, ASSIGN_LOCATION_ROLES);
+  const { activeId, isCentral } = useActiveWarehouse();
+  const { check } = useWarehouseErrors();
+  // Importar, transferir, alertas y ubicación por pabellón son solo del Almacén Central.
+  const canAssign = isCentral && hasAnyRole(userRoles, ASSIGN_LOCATION_ROLES);
 
   const [state, setState] = useState({ status: 'loading' });
 
@@ -129,12 +134,13 @@ export default function AlmacenDashboardPage() {
     setState({ status: 'loading' });
     const since = addDaysISO(localISODate(), -30);
     const [summary, alerts, units, noVoucher] = await Promise.allSettled([
-      getSummary(),
-      getAlerts(),
-      getMovementSummary({ page_size: 1 }),
-      getMovements({ no_voucher: 'true', date_from: since, page_size: 1 }),
+      getSummary(activeId),
+      isCentral ? getAlerts(activeId) : Promise.resolve({ data: [] }),
+      getMovementSummary({ page_size: 1 }, activeId),
+      getMovements({ no_voucher: 'true', date_from: since, page_size: 1 }, activeId),
     ]);
     if (summary.status === 'rejected') {
+      check(summary.reason);
       setState({ status: 'error' });
       return;
     }
@@ -148,7 +154,7 @@ export default function AlmacenDashboardPage() {
       units: units.status === 'fulfilled' ? units.value.data?.meta?.totals?.closing ?? null : null,
       noVoucher: noVoucher.status === 'fulfilled' ? noVoucher.value.data?.count ?? null : null,
     });
-  }, []);
+  }, [activeId, isCentral, check]);
 
   useEffect(() => {
     const timer = setTimeout(load, 0);
@@ -163,7 +169,10 @@ export default function AlmacenDashboardPage() {
 
   return (
     <div className="space-y-6 sm:space-y-8 max-w-7xl mx-auto">
-      <PageHeader title="Dashboard" subtitle="Resumen del inventario y de los movimientos del día." />
+      <div className="space-y-2">
+        <PageHeader title="Dashboard" subtitle="Resumen del inventario y de los movimientos del día." />
+        <ScopeNote />
+      </div>
 
       {state.status === 'error' && (
         <Card><ErrorBlock message="No se pudieron cargar los datos del dashboard." onRetry={load} /></Card>
@@ -195,7 +204,7 @@ export default function AlmacenDashboardPage() {
           <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
             <KpiCard label="Ítems" value={summary?.total_items} icon={Boxes} tone="emerald" loading={loading} to="/almacen/inventario" />
             <KpiCard label="Unidades en stock" value={state.units} icon={Package} tone="blue" loading={loading} to="/almacen/resumen" />
-            <KpiCard label="Pendientes de ubicar" value={summary?.pending_location_count} icon={MapPinOff} tone="amber" loading={loading} to="/almacen/inventario?pendientes=1" />
+            {isCentral && <KpiCard label="Pendientes de ubicar" value={summary?.pending_location_count} icon={MapPinOff} tone="amber" loading={loading} to="/almacen/inventario?pendientes=1" />}
             <KpiCard label="Ingresos hoy" value={summary?.today_entries} icon={ArrowDownToLine} tone="emerald" loading={loading} />
             <KpiCard label="Egresos hoy" value={summary?.today_exits} icon={ArrowUpFromLine} tone="red" loading={loading} />
             <KpiCard label="Egresos sin vale" hint="Últimos 30 días" value={state.noVoucher} icon={Receipt} tone="violet" loading={loading} to="/almacen/movimientos?sin_vale=1" />
@@ -206,14 +215,16 @@ export default function AlmacenDashboardPage() {
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
               <QuickAction to="/almacen/entrada" label="Registrar ingreso" description="Recepción de material" icon={ArrowDownToLine} primary />
               {canCounter && <QuickAction to="/almacen/salida" label="Registrar entrega" description="Entrega de EPP con vale" icon={ArrowUpFromLine} primary />}
-              {canCounter && <QuickAction to="/almacen/transferencia" label="Transferencia interna" description="Entre el 1er y el 2do piso" icon={ArrowRightLeft} />}
+              {isCentral && canCounter && <QuickAction to="/almacen/transferencia" label="Transferencia interna" description="Entre el 1er y el 2do piso" icon={ArrowRightLeft} />}
               <QuickAction to="/almacen/resumen" label="Resumen de movimiento" description="Inicial, ingresos, egresos y stock" icon={Scale} />
               <QuickAction to="/almacen/inventario" label="Ver inventario" description="Consultar ítems y ubicaciones" icon={Package} />
-              {canImport && <QuickAction to="/almacen/importar" label="Importar Excel" description="Cargar el libro de inventario" icon={FileUp} />}
+              {isCentral && canImport && <QuickAction to="/almacen/importar" label="Importar Excel" description="Cargar el libro de inventario" icon={FileUp} />}
             </div>
           </section>
 
-          {state.alerts === null && !loading ? (
+          {!isCentral ? (
+            <Banner tone="blue">Las alertas de stock mínimo son solo del Almacén Central.</Banner>
+          ) : state.alerts === null && !loading ? (
             <Banner tone="red" live>No se pudieron cargar las alertas de stock.</Banner>
           ) : (
             <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">

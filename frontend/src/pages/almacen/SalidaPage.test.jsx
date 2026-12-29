@@ -5,6 +5,7 @@ import { renderWithProviders } from '../../test/renderWithProviders';
 import { exactItem, makeItem } from '../../test/almacenFixtures';
 import { localISODate } from '../../utils/almacen';
 import SalidaPage from './SalidaPage';
+import { OBRA_A } from '../../test/warehouseFixtures';
 import { useAuth } from '../../context/useAuth';
 import * as api from '../../api/almacen';
 import { downloadResponse } from '../../utils/download';
@@ -74,12 +75,11 @@ describe('SalidaPage — entrega de EPP', () => {
 
     await waitFor(() => expect(api.registerEppDelivery).toHaveBeenCalledTimes(1));
     expect(api.registerEppDelivery).toHaveBeenCalledWith({
-      warehouse: 'CENTRAL',
       movement_date: localISODate(),
       items: [{ inventory: 1, quantity: 2 }],
       recipient: { personal: 7 },
       notes: 'Entrega de mostrador',
-    });
+    }, 1);
     expect(api.registerExitBatch).not.toHaveBeenCalled();
     expect(api.deliverRqItems).not.toHaveBeenCalled();
 
@@ -146,7 +146,7 @@ describe('SalidaPage — entrega de EPP', () => {
     await pickWorker(user);
     await pickItem(user, 1, /casco blanco/i);
     expect(await screen.findByText(/última entrega de este ítem al trabajador: 05\/10\/2026 \(1 EA\)/i)).toBeInTheDocument();
-    expect(api.getMovements).toHaveBeenCalledWith(expect.objectContaining({ destination_personal: 7, movement_type: 'EXIT' }));
+    expect(api.getMovements).toHaveBeenCalledWith(expect.objectContaining({ destination_personal: 7, movement_type: 'EXIT' }), 1);
   });
 });
 
@@ -261,23 +261,25 @@ describe('SalidaPage — flujo de mostrador y otros tipos', () => {
 });
 
 describe('SalidaPage — roles', () => {
-  it('Almacén de Obra solo opera el almacén de obra', async () => {
+  it('en un almacén de obra ofrece el stock de ese almacén y registra en él', async () => {
     const user = userEvent.setup();
     useAuth.mockReturnValue({ userRoles: ['SITE_WAREHOUSE'] });
     api.getInventory.mockResolvedValue({
-      data: [makeItem({ id: 1, product_code: 'EPP000001', description: 'Casco blanco', total_stock: 0, stocks: [{ id: 1, warehouse_type: 'SITE', project_id: null, department_id: null, quantity: 6 }] })],
+      data: [makeItem({ id: 1, product_code: 'EPP000001', description: 'Casco blanco', total_stock: 0, scope_stock: '6' })],
     });
-    renderWithProviders(<SalidaPage />);
+    renderWithProviders(<SalidaPage />, { warehouse: { active: OBRA_A } });
     await ready();
-    expect(screen.getByLabelText(/^almacén/i)).toHaveValue('SITE');
-    expect(screen.getByLabelText(/^almacén/i)).toBeDisabled();
+    expect(api.getInventory).toHaveBeenCalledWith({ no_page: true }, OBRA_A.id);
+    expect(screen.getByRole('group', { name: 'Almacén del registro' })).toHaveTextContent(`Registrando en: ${OBRA_A.name}`);
+    expect(screen.getByRole('button', { name: /^registrar (entrega|egreso)$/i })).toHaveAccessibleDescription(`Registrando en: ${OBRA_A.name}`);
+    expect(screen.queryByRole('combobox', { name: /rq pendiente/i })).not.toBeInTheDocument();
 
     await pickWorker(user);
     await pickItem(user, 1, /casco blanco/i);
     await user.type(screen.getByLabelText(/^cantidad/i), '2');
     await user.click(submitBtn());
     await waitFor(() => expect(api.registerEppDelivery).toHaveBeenCalledTimes(1));
-    expect(api.registerEppDelivery.mock.calls[0][0].warehouse).toBe('SITE');
+    expect(api.registerEppDelivery.mock.calls[0][1]).toBe(OBRA_A.id);
   });
 
   it('un rol de logística no ve la entrega de EPP y arranca en Proyecto / Obra', async () => {

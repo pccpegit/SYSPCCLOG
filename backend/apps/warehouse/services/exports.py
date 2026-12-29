@@ -69,11 +69,11 @@ def _movement_note(mv) -> str:
     return mv.group.notes if mv.group_id and mv.group else ''
 
 
-def build_summary_sheet(ws, items, *, truncated: bool = False):
+def build_summary_sheet(ws, items, *, truncated: bool = False, with_location: bool = True):
     ws.title = SUMMARY_SHEET
     _start_sheet(ws, SUMMARY_HEADERS, truncated)
     for n, item in enumerate(items, start=1):
-        row = kardex.summary_row(item)
+        row = kardex.summary_row(item, with_location=with_location)
         ws.append(_clean([
             n,
             row['product_code'],
@@ -89,7 +89,7 @@ def build_summary_sheet(ws, items, *, truncated: bool = False):
         ]))
 
 
-def build_entries_sheet(ws, movements, *, truncated: bool = False):
+def build_entries_sheet(ws, movements, *, truncated: bool = False, with_location: bool = True):
     ws.title = ENTRIES_SHEET
     _start_sheet(ws, ENTRIES_HEADERS, truncated)
     for n, mv in enumerate(movements, start=1):
@@ -101,7 +101,7 @@ def build_entries_sheet(ws, movements, *, truncated: bool = False):
             mv.inventory.description,
             float(mv.quantity),
             mv.inventory.unit,
-            mv.inventory.location_display,
+            mv.inventory.location_display if with_location else '',
             mv.po_number,
             mv.guide_number,
             mv.internal_transfer,
@@ -110,7 +110,7 @@ def build_entries_sheet(ws, movements, *, truncated: bool = False):
         ws.cell(row=ws.max_row, column=2).number_format = DATE_FORMAT
 
 
-def build_exits_sheet(ws, movements, *, truncated: bool = False):
+def build_exits_sheet(ws, movements, *, truncated: bool = False, with_location: bool = True):
     ws.title = EXITS_SHEET
     _start_sheet(ws, EXITS_HEADERS, truncated)
     for n, mv in enumerate(movements, start=1):
@@ -121,7 +121,7 @@ def build_exits_sheet(ws, movements, *, truncated: bool = False):
             mv.inventory.product_code,
             mv.inventory.description,
             float(mv.quantity),
-            mv.inventory.location_display,
+            mv.inventory.location_display if with_location else '',
             mv.internal_transfer,
             mv.destination_detail,
             _movement_note(mv),
@@ -149,7 +149,7 @@ def split_movements(qs, *, initial_loads_in_entries: bool = False):
     return entries.order_by(*order), exits.order_by(*order)
 
 
-def build_summary_workbook(items_qs, *, movements_qs=None, date_from=None) -> Workbook:
+def build_summary_workbook(items_qs, *, movements_qs=None, date_from=None, with_location=True) -> Workbook:
     """
     Workbook with ``RESUMEN DE MOVIMIENTO`` and, when ``movements_qs`` is given,
     the ``INGRESOS`` and ``EGRESOS`` sheets for those movements.
@@ -160,19 +160,19 @@ def build_summary_workbook(items_qs, *, movements_qs=None, date_from=None) -> Wo
     """
     wb = Workbook()
     items, truncated = truncate_for_export(items_qs)
-    build_summary_sheet(wb.active, items, truncated=truncated)
+    build_summary_sheet(wb.active, items, truncated=truncated, with_location=with_location)
     if movements_qs is not None:
         entries_qs, exits_qs = split_movements(
             movements_qs, initial_loads_in_entries=kardex.initial_loads_count_as_entries(date_from),
         )
         entries, e_trunc = truncate_for_export(entries_qs)
         exits, x_trunc = truncate_for_export(exits_qs)
-        build_entries_sheet(wb.create_sheet(), entries, truncated=e_trunc)
-        build_exits_sheet(wb.create_sheet(), exits, truncated=x_trunc)
+        build_entries_sheet(wb.create_sheet(), entries, truncated=e_trunc, with_location=with_location)
+        build_exits_sheet(wb.create_sheet(), exits, truncated=x_trunc, with_location=with_location)
     return wb
 
 
-def build_movements_workbook(movements_qs) -> Workbook:
+def build_movements_workbook(movements_qs, *, with_location=True) -> Workbook:
     """
     Workbook with only ``INGRESOS`` and ``EGRESOS`` (movements export, layout excel_pcc).
     There is no INV. INICIAL column here, so the initial loads are written as entries.
@@ -181,6 +181,6 @@ def build_movements_workbook(movements_qs) -> Workbook:
     entries_qs, exits_qs = split_movements(movements_qs, initial_loads_in_entries=True)
     entries, e_trunc = truncate_for_export(entries_qs)
     exits, x_trunc = truncate_for_export(exits_qs)
-    build_entries_sheet(wb.active, entries, truncated=e_trunc)
-    build_exits_sheet(wb.create_sheet(), exits, truncated=x_trunc)
+    build_entries_sheet(wb.active, entries, truncated=e_trunc, with_location=with_location)
+    build_exits_sheet(wb.create_sheet(), exits, truncated=x_trunc, with_location=with_location)
     return wb

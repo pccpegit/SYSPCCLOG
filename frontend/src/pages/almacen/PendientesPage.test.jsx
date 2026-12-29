@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { renderWithProviders } from '../../test/renderWithProviders';
 import { apiError, pendingRow } from '../../test/pickingFixtures';
 import PendientesPage from './PendientesPage';
+import { OBRA_A } from '../../test/warehouseFixtures';
 import { useAuth } from '../../context/useAuth';
 import * as almacen from '../../api/almacen';
 import * as requests from '../../api/requests';
@@ -185,7 +186,7 @@ describe('PendientesPage — panel de acciones', () => {
     requests.getAvailableActions.mockResolvedValue({ data: { available_actions: [] } });
     const user = userEvent.setup();
     const dialog = await openPanel(user);
-    expect(await within(dialog).findByText(/No tienes acciones disponibles/)).toBeInTheDocument();
+    expect(await within(dialog).findByText(/No tiene acciones disponibles/)).toBeInTheDocument();
     expect(within(dialog).queryByRole('radio')).not.toBeInTheDocument();
   });
 
@@ -219,5 +220,35 @@ describe('PendientesPage — panel de acciones', () => {
     await openPanel(user);
     await user.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+});
+
+describe('PendientesPage — almacén de obra (SYSPCC-045)', () => {
+  const view = () => {
+    useAuth.mockReturnValue({ userRoles: ['SITE_WAREHOUSE'] });
+    renderWithProviders(<PendientesPage />, { warehouse: { active: OBRA_A } });
+    return userEvent.setup();
+  };
+
+  it('no ofrece picking ni entregas del Central', async () => {
+    view();
+    await screen.findByRole('article', { name: 'Requerimiento RQ-2026-0007' });
+    expect(screen.queryByRole('link', { name: /picking/i })).not.toBeInTheDocument();
+    // Aunque el servidor marcara can_act para otro rol, aquí no se gestiona.
+    expect(screen.queryByRole('button', { name: /gestionar/i })).not.toBeInTheDocument();
+    expect(screen.getByText(/el picking y las entregas son del almacén central/i)).toBeInTheDocument();
+  });
+
+  it('conserva la confirmación de recepción en obra, con el rol de almacén de obra', async () => {
+    almacen.getPendingRequests.mockResolvedValue(listOf(pendingRow({
+      status: 'DISPATCHED_TO_SITE', can_act: true, can_deliver: false, act_roles: ['SITE_WAREHOUSE'],
+    })));
+    requests.getAvailableActions.mockResolvedValue({
+      data: { available_actions: [{ action: 'WAREHOUSE_RECORDS_UPDATED' }] },
+    });
+    const user = view();
+    await user.click(await screen.findByRole('button', { name: 'Gestionar RQ-2026-0007' }));
+    await waitFor(() => expect(requests.getAvailableActions).toHaveBeenCalledWith(7, 'SITE_WAREHOUSE'));
+    expect(await screen.findByRole('button', { name: /actualizar registros/i })).toBeInTheDocument();
   });
 });

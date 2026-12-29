@@ -14,7 +14,7 @@ export default function SupportShell() {
       <div className="min-h-screen flex items-center justify-center bg-app">
         <div className="flex flex-col items-center gap-3">
           <div className="animate-spin rounded-full h-8 w-8 border-2 border-gray-200 border-t-teal-600" />
-          <p className="text-sm text-gray-400">Cargando modulo...</p>
+          <p className="text-sm text-gray-400">Cargando módulo...</p>
         </div>
       </div>
     );

@@ -34,6 +34,7 @@ from apps.warehouse.serializers_imports import (
     InventoryImportListSerializer,
     InventoryImportSerializer,
 )
+from apps.warehouse.services import access
 from apps.warehouse.services.imports import reporting, service
 from apps.warehouse.services.imports.errors import ImportRejected
 from apps.warehouse.services.imports.parser import XLSX_CONTENT_TYPE, normalize_label
@@ -82,6 +83,9 @@ class InventoryImportViewSet(RejectNulQueryParamsMixin, viewsets.GenericViewSet)
         qs = InventoryImport.objects.select_related('uploaded_by').defer('file_bytes')
         if self.action in ('list', 'retrieve'):
             qs = qs.defer('problems')
+        # Imports are documents of the Central: invisible to whoever does not reach it.
+        if not access.has_central_access(self.request.user):
+            return qs.none()
         return qs
 
     def finalize_response(self, request, response, *args, **kwargs):
@@ -99,10 +103,11 @@ class InventoryImportViewSet(RejectNulQueryParamsMixin, viewsets.GenericViewSet)
         serializer = ImportUploadSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
+        central = access.ensure_central_only(request.user, data['warehouse'])
         try:
             imp = service.create_preview(
                 uploaded_file=data['file'], user=request.user,
-                warehouse=data.get('warehouse', 'CENTRAL'),
+                warehouse=central.code,
                 update_existing=data.get('update_existing', False),
             )
         except ImportRejected as exc:

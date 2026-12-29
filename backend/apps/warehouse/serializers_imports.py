@@ -1,7 +1,6 @@
 """Serializers of the inventory importer endpoints (SYSPCC-025)."""
 from rest_framework import serializers
 
-from apps.core.enums import WarehouseOriginChoices
 from apps.warehouse.models import InventoryImport, InventoryImportStatus
 from apps.warehouse.serializers import MAX_BIGINT
 
@@ -20,10 +19,8 @@ class ImportUploadSerializer(serializers.Serializer):
             'no_name': 'El archivo no tiene nombre.',
         },
     )
-    warehouse = serializers.ChoiceField(
-        choices=WarehouseOriginChoices.choices, default=WarehouseOriginChoices.CENTRAL, required=False,
-        error_messages={'invalid_choice': 'Almacén inválido.'},
-    )
+    # Only the Central (id or code); the view answers CENTRAL_ONLY otherwise.
+    warehouse = serializers.CharField(required=False, allow_blank=True, max_length=40, default='')
     update_existing = serializers.BooleanField(default=False, required=False)
 
 

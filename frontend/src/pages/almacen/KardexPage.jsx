@@ -9,9 +9,9 @@ import { useActiveWarehouse, useWarehouseErrors } from '../../context/useActiveW
 import { ScopeNote } from '../../components/almacen/scope';
 import { MOVEMENT_CONFIG, ITEM_TYPE_LABELS } from '../../data/almacenConstants';
 import { ASSIGN_LOCATION_ROLES, LOCATION_CENTRAL_TEXT } from '../../data/almacenRoles';
-import { formatISODate, formatQty, hasAnyRole } from '../../utils/almacen';
+import { formatISODate, formatQty, hasAnyRole, warehouseName } from '../../utils/almacen';
 import ItemFormModal from '../../components/almacen/ItemFormModal';
-import { LocationChip, VoucherCell } from '../../components/almacen/chips';
+import { LocationChip, SiteLocationChip, VoucherCell } from '../../components/almacen/chips';
 import {
   Banner, Card, Chip, EmptyBlock, ErrorBlock, LoadingBlock,
 } from '../../components/almacen/ui';
@@ -133,7 +133,7 @@ export default function KardexPage() {
                 <Chip tone="emerald">{item.category || ITEM_TYPE_LABELS[item.item_type] || 'Sin categoría'}</Chip>
                 <Chip>{unit || 'Sin unidad'}</Chip>
                 {item.size && <Chip>Talla {item.size}</Chip>}
-                {(isCentral || isAll) && <LocationChip item={item} />}
+                {isCentral || isAll ? <LocationChip item={item} /> : <SiteLocationChip location={item.scope_location} />}
               </div>
               <div className="mt-3"><ScopeNote /></div>
             </div>
@@ -184,6 +184,7 @@ export default function KardexPage() {
                   {s.warehouse?.name ?? 'Almacén'}
                   :{' '}
                   <strong className="tabular-nums">{formatQty(s.quantity)}</strong>
+                  {s.site_location && <span className="text-xs text-gray-500 break-all">(ubicación: {s.site_location})</span>}
                 </li>
               ))}
             </ul>
@@ -239,6 +240,7 @@ export default function KardexPage() {
                       <th scope="col" className={thCls}>Fecha</th>
                       <th scope="col" className={thCls}>N° mov.</th>
                       <th scope="col" className={thCls}>Tipo</th>
+                      {isAll && <th scope="col" className={thCls}>Almacén</th>}
                       <th scope="col" className={`${thCls} text-right`}>Cantidad</th>
                       <th scope="col" className={`${thCls} text-right`}>Saldo</th>
                       <th scope="col" className={thCls}>N° de vale / guía</th>
@@ -271,6 +273,7 @@ export default function KardexPage() {
                               <Icon size={13} className={cfg.iconColor} aria-hidden="true" /> {cfg.label}
                             </span>
                           </td>
+                          {isAll && <td className="px-4 py-3 text-xs text-gray-600 whitespace-nowrap">{warehouseName(mov) || '—'}</td>}
                           <td className={`px-4 py-3 text-right font-bold tabular-nums ${mov.delta < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'}`}>
                             {mov.delta > 0 ? '+' : mov.delta < 0 ? '−' : ''}{formatQty(Math.abs(mov.delta ?? mov.quantity))}
                           </td>

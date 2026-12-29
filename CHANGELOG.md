@@ -10,6 +10,9 @@ Todos los cambios relevantes de SYSPCC se registran aquí. Formato [Keep a Chang
 - Almacén: selector del almacén en la cabecera de `/almacen`. Quien tiene uno solo ve su nombre; quien tiene varios elige, y Logística puede además consultar «Todos los almacenes». Para registrar siempre hay que elegir uno concreto (SYSPCC-045).
 - Pantalla `/almacen/almacenes`, solo para el Jefe Logístico: crear el almacén de obra de un proyecto, renombrarlo, desactivarlo (solo sin stock) y reactivarlo (SYSPCC-045).
 - Comando `assign_legacy_site_warehouse` para pasar el stock y los movimientos del almacén de obra histórico al almacén de un proyecto, con simulación previa (`--dry-run`) (SYSPCC-045).
+- Almacén de obra (y demás almacenes distintos del Central): ubicación libre y opcional por ítem, de hasta 60 caracteres (por ejemplo «Estante 3»). La registra quien opera ese almacén, en la columna «Ubicación» de Inventario o al registrar un Ingreso; dejar vacía la casilla de Inventario la borra, y en Ingreso vacía no cambia la actual (SYSPCC-046).
+- Búsqueda por ubicación en el inventario de esos almacenes, y la ubicación a la vista en Ingreso, Salida y Kardex (SYSPCC-046).
+- El Kardex con «Todos los almacenes» y los exportes a Excel de inventario y resumen de movimiento incorporan el almacén (SYSPCC-046).
 
 ### Cambiado
 - Panel de administración (`/mgmt-panel/`): hay una sección Almacenes sin alta ni borrado; código, clase, proyecto y departamento no se editan. En stock, movimientos y despachos ya enlazados tampoco se editan los campos que determinan su almacén, y en el stock tampoco el ítem (SYSPCC-043).
@@ -21,6 +24,10 @@ Todos los cambios relevantes de SYSPCC se registran aquí. Formato [Keep a Chang
 - Entregar material a un trabajador lo hace el almacenero de ese almacén; Logística no entrega a personas (SYSPCC-045).
 - El catálogo es común: editar o eliminar un ítem, o crearlo con stock mínimo, queda para Almacén Central y Logística (SYSPCC-045).
 - Movimientos ya no tiene los filtros Central / Obra / Oficina: se muestra el almacén elegido en la cabecera (SYSPCC-045).
+- Vales en pantalla y PDF muestran el nombre de su almacén; el exporte de Movimientos pone ese nombre en la columna «Almacén». La ubicación de obra no se imprime en el vale (SYSPCC-046).
+- Los PDF de los almacenes distintos del Central se suben a `Documentos/SYSPCC-Almacen/Almacenes/<código>/`. Los ya subidos no se mueven (SYSPCC-046).
+- El Almacén Central no cambia su forma de trabajar: ubicaciones por pabellón, sección y nivel, su vale y su carpeta de OneDrive son los de siempre. Sus exportes solo añaden la columna del almacén (SYSPCC-046).
+- La importación de Excel, que es solo del Almacén Central, rechaza un libro exportado desde otro almacén y lo explica en la vista previa, para que su stock no se cargue por error al Central (SYSPCC-046).
 
 ### Corregido
 - Dependencias: `kombu` queda fijado en 5.6.2. La 5.7.0 exige redis-py 6.1 o superior y, con `redis==5.2.1`, Celery no podía conectarse a Redis: una imagen construida de nuevo habría dejado sin tareas en segundo plano a producción (SYSPCC-044).
@@ -33,6 +40,7 @@ Todos los cambios relevantes de SYSPCC se registran aquí. Formato [Keep a Chang
 ### Notas de despliegue
 - Cada Almacén de Obra necesita su proyecto asignado en `/sistema` y el Jefe Logístico debe crear el almacén de cada proyecto; sin eso no verá stock ni podrá registrar. Si hay stock en el almacén de obra histórico, asignarlo con `assign_legacy_site_warehouse`. Tras desplegar, recargar las pestañas abiertas: con la versión anterior en caché, Movimientos y el Vale muestran error. Detalle en `docs/08_Guia_Despliegue_DigitalOcean.md`, "Versiones con pasos propios de despliegue" (SYSPCC-045).
 - Antes: diagnóstico SQL de solo lectura y respaldo; desplegar fuera de horario y sin importaciones en curso. Después: correr `sync_warehouse_fk` a mano. La suma de filas repetidas no se deshace con el rollback. Detalle en `docs/08_Guia_Despliegue_DigitalOcean.md`, "Versiones con pasos propios de despliegue" (SYSPCC-043).
+- La ubicación libre y los documentos por almacén no añaden pasos ni migraciones (SYSPCC-046).
 
 ## [1.1.0] - 2026-11-02
 

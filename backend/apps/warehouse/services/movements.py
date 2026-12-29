@@ -25,6 +25,7 @@ from apps.core.enums import WarehouseKindChoices, WarehouseOriginChoices
 from apps.warehouse.models import Inventory, InventoryStock, InventoryMovement, MovementGroup, Warehouse
 from apps.warehouse.models.inventory import MAX_STOCK_QUANTITY
 from apps.warehouse.services.guides import next_guide_number
+from apps.warehouse.services.site_locations import require_site_warehouse
 from apps.warehouse.services.access import (
     FloorTransferCentralOnly,
     WarehouseInactive,
@@ -190,7 +191,7 @@ def _upload_group_pdf_sync(group_id: int) -> None:
 
         group = (
             MovementGroup.objects
-            .select_related('registered_by', 'project')
+            .select_related('registered_by', 'project', 'warehouse_obj')
             .prefetch_related('movements', 'movements__inventory')
             .get(pk=group_id)
         )
@@ -315,6 +316,8 @@ def register_entry_batch(
         - 'quantity': numeric
         - 'line': int (optional, used to suffix the movement_number)
         - 'tag', 'notes', 'source_key': optional per-line data (SYSPCC-025)
+        - 'location': optional free-text location in a warehouse other than the Central
+          (SYSPCC-046, already normalized); empty keeps the current one
 
     The keyword-only arguments are optional (SYSPCC-025); callers that do not
     pass them (e.g. the WorkflowEngine) behave exactly as before, with
@@ -333,6 +336,8 @@ def register_entry_batch(
     }
 
     warehouse_obj, warehouse, project_id = _prepare_write(registered_by, warehouse, project_id)
+    if any(d.get('location') for d in items_data):
+        require_site_warehouse(warehouse_obj)
 
     group = MovementGroup.objects.create(
         group_number=_generate_group_number('ENTRY'),
@@ -392,7 +397,11 @@ def register_entry_batch(
 
         stock = _get_or_create_stock(inventory, warehouse_obj, project_id)
         stock.quantity = F('quantity') + quantity
-        stock.save(update_fields=['quantity', 'last_updated'])
+        changed = ['quantity', 'last_updated']
+        if item_data.get('location'):
+            stock.site_location = item_data['location']
+            changed.append('site_location')
+        stock.save(update_fields=changed)
 
     # Fire async PDF generation + OneDrive upload after the transaction commits.
     # PDF upload is handled by the view layer after the transaction commits
@@ -592,6 +601,7 @@ def register_entry(
     registered_by: User,
     *,
     tag: str = '',
+    location: str = '',
     **header,
 ) -> InventoryMovement:
     """
@@ -601,7 +611,10 @@ def register_entry(
     voucher_number, po_number, guide_number, internal_transfer, ...).
     """
     group = register_entry_batch(
-        items_data=[{'inventory_id': inventory.pk, 'quantity': quantity, 'line': 1, 'tag': tag}],
+        items_data=[{
+            'inventory_id': inventory.pk, 'quantity': quantity, 'line': 1, 'tag': tag,
+            'location': location,
+        }],
         warehouse=warehouse,
         project_id=project_id,
         source_type=source_type,

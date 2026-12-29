@@ -18,6 +18,9 @@ export const inputCls = (hasError = false) =>
       : 'border-gray-200 focus:ring-emerald-500 focus:border-emerald-500'
   } focus:outline-none focus:ring-2 focus:bg-white transition-colors disabled:opacity-60 disabled:cursor-not-allowed`;
 
+/** 16 px en pantallas táctiles: con menos, Safari en iPad hace zoom al enfocar la casilla. */
+export const TOUCH_TEXT = 'pointer-coarse:text-base';
+
 export const cardCls = 'bg-white rounded-2xl border border-gray-100';
 
 // emerald-700 sobre blanco: 5,48:1 (WCAG 1.4.3); emerald-600 daba 3,77:1.

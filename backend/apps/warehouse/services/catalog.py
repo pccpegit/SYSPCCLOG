@@ -89,11 +89,12 @@ def filter_location_status(qs, status_value: str):
     return qs
 
 
-def apply_catalog_filters(qs, params):
+def apply_catalog_filters(qs, params, *, also_search: Q | None = None):
     """
     Filters shared by the catalog list/export and the movement summary.
     ``params`` is any mapping with ``.get`` (QueryDict or dict).
-    Does not annotate stock; see ``annotate_total_stock``.
+    Does not annotate stock; see ``annotate_total_stock``. ``also_search`` adds one more
+    way to match ``search``.
     """
     category = params.get('category')
     item_type = params.get('item_type')
@@ -107,7 +108,7 @@ def apply_catalog_filters(qs, params):
     if item_type:
         qs = qs.filter(item_type=item_type)
     if search:
-        qs = qs.filter(
+        matches = (
             Q(product_code__icontains=search)
             | Q(description__icontains=search)
             | Q(brand__icontains=search)
@@ -115,6 +116,9 @@ def apply_catalog_filters(qs, params):
             | Q(purchase_order_ref__icontains=search)
             | Q(packing_list__icontains=search)
         )
+        if also_search is not None:
+            matches |= also_search
+        qs = qs.filter(matches)
     if floor in ('1', '2'):
         qs = qs.filter(floor=int(floor))
     if project and str(project).isascii() and str(project).isdigit() and 0 < int(project) <= MAX_BIGINT:

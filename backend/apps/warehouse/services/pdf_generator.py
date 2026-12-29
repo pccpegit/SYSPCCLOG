@@ -18,15 +18,10 @@ from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
 
 from apps.warehouse.services.dates import operational_date_label
+from apps.warehouse.services.warehouse_labels import document_folder_root, warehouse_name
 
 
 # User-facing wording must match the UI and ``apps.core.enums`` labels (Ingreso/Egreso, with accents).
-WAREHOUSE_LABELS = {
-    'CENTRAL': 'Almacén Central',
-    'SITE': 'Almacén de Obra',
-    'OFFICE': 'Almacén/Bodega de Oficina',
-}
-
 SOURCE_LABELS = {
     'PURCHASE': 'Compra',
     'RETURN': 'Devolución',
@@ -153,11 +148,12 @@ def generate_movement_pdf(movement) -> bytes:
     # ── Info block ────────────────────────────────────────────────────────
     # SYSPCC-025: the operational date, not the registration timestamp (same rule as the group vale).
     date_str = operational_date_label(movement.movement_date)
-    wh_label = WAREHOUSE_LABELS.get(movement.warehouse, movement.warehouse)
+    wh_label = warehouse_name(movement)
     project_name = movement.project.name if movement.project else '-'
 
     info_rows = [
-        [_field('Fecha', date_str, styles), _field('Almacén', wh_label, styles)],
+        [_field('Fecha', date_str, styles),
+         _field('Almacén' if is_entry else 'Almacén de origen', wh_label, styles)],
         [_field('Proyecto', project_name, styles), ''],
     ]
 
@@ -362,8 +358,8 @@ def get_month_folder(movement) -> str:
     """
     Return the OneDrive folder path for this movement.
     Structure:
-      Documentos/SYSPCC-Almacen/Entradas/2026-04 Abril/
-      Documentos/SYSPCC-Almacen/Salidas/2026-04 Abril/
+      Documentos/SYSPCC-Almacen/2026-04 Abril/Entradas          (Almacén Central)
+      Documentos/SYSPCC-Almacen/Almacenes/<code>/2026-04 Abril/Entradas   (any other)
     """
     MONTH_NAMES = {
         1: 'Enero', 2: 'Febrero', 3: 'Marzo', 4: 'Abril',
@@ -373,7 +369,7 @@ def get_month_folder(movement) -> str:
     dt = movement.created_at
     month_name = MONTH_NAMES.get(dt.month, '')
     type_folder = 'Entradas' if movement.movement_type == 'ENTRY' else 'Salidas'
-    return f'Documentos/SYSPCC-Almacen/{dt.year}-{dt.month:02d} {month_name}/{type_folder}'
+    return f'{document_folder_root(movement)}/{dt.year}-{dt.month:02d} {month_name}/{type_folder}'
 
 
 # ---------------------------------------------------------------------------
@@ -485,11 +481,12 @@ def generate_group_pdf(group) -> bytes:
         date_str = group.movement_date.strftime('%d/%m/%Y')
     else:
         date_str = group.created_at.strftime('%d/%m/%Y %H:%M')
-    wh_label = WAREHOUSE_LABELS.get(group.warehouse, group.warehouse)
+    wh_label = warehouse_name(group)
     project_name = group.project.name if group.project else '-'
 
     info_rows = [
-        [_field('Fecha', date_str, styles), _field('Almacén', wh_label, styles)],
+        [_field('Fecha', date_str, styles),
+         _field('Almacén' if is_entry else 'Almacén de origen', wh_label, styles)],
         [_field('Proyecto', project_name, styles), ''],
     ]
 
@@ -643,4 +640,4 @@ def get_group_month_folder(group) -> str:
     dt = group.created_at
     month_name = MONTH_NAMES.get(dt.month, '')
     type_folder = 'Entradas' if group.movement_type == 'ENTRY' else 'Salidas'
-    return f'Documentos/SYSPCC-Almacen/{dt.year}-{dt.month:02d} {month_name}/{type_folder}'
+    return f'{document_folder_root(group)}/{dt.year}-{dt.month:02d} {month_name}/{type_folder}'

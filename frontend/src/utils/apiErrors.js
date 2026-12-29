@@ -69,3 +69,19 @@ export function extractCodedDetail(err, fallback) {
   const detail = err?.response?.data?.detail;
   return typeof detail === 'string' && detail.trim() ? detail : fallback;
 }
+
+/**
+ * Errores por línea de un envío por lotes: `detail.items` es una lista alineada con lo enviado
+ * (`{}` en las líneas correctas) o un objeto indexado. Devuelve `[{ index, field, message }]`.
+ */
+export function extractLineErrors(err, key = 'items') {
+  const lines = err?.response?.data?.detail?.[key];
+  if (!lines || typeof lines !== 'object') return [];
+  return Object.entries(lines).flatMap(([index, fields]) => {
+    if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return [];
+    return Object.entries(fields).flatMap(([field, value]) => {
+      const message = Array.isArray(value) ? value[0] : value;
+      return typeof message === 'string' ? [{ index: Number(index), field, message }] : [];
+    });
+  });
+}

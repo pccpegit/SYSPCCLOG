@@ -29,9 +29,17 @@ from decimal import Decimal
 from django.db.models.functions import Trim, Upper
 from django.utils import timezone
 
+from apps.core.enums import WarehouseOriginChoices
 from apps.core.models import Project
-from apps.warehouse.models import Inventory, InventoryMovement, InventoryStock, MovementGroup
-from apps.warehouse.services.scope import central_pool_q
+from apps.warehouse.models import (
+    Inventory,
+    InventoryMovement,
+    InventoryStock,
+    MovementGroup,
+    Warehouse,
+)
+from apps.warehouse.services.scope import central_pool_q, find_legacy_warehouse
+from apps.warehouse.services.warehouse_labels import ALL_WAREHOUSES_LABEL
 from apps.warehouse.models.inventory import MAX_STOCK_QUANTITY
 from apps.warehouse.services import catalog, locations
 from apps.warehouse.services.epp import requires_integer_quantity
@@ -886,4 +894,50 @@ class _Planner:
 
 def build_plan(parsed, *, warehouse, update_existing=False, file_sha256='', today=None) -> ImportPlan:
     """Build the (read-only) import plan for a parsed workbook."""
-    return _Planner(parsed, warehouse, update_existing, file_sha256, today).run()
+    planner = _Planner(parsed, warehouse, update_existing, file_sha256, today)
+    foreign = _foreign_warehouse(parsed)
+    if foreign is not None:
+        # Nothing is planned: its quantities belong to another warehouse.
+        sheet, row, origin = foreign
+        planner.add('ALMACEN_NO_CENTRAL', sheet, row, origin=origin)
+        return planner.plan
+    return planner.run()
+
+
+def _foreign_warehouse(parsed):
+    """
+    ``(sheet, row, sentence)`` when the workbook carries the warehouse column of the SYSPCC
+    exports and some row is not of the Central, else ``None``. The sentence names only warehouses
+    of the system: a cell is free text and is never echoed.
+    """
+    cells = [
+        (name, row.row, parser.normalize_label(str(row.values['warehouse'])))
+        for name, sheet in parsed.sheets.items()
+        for row in sheet.rows
+        if row.values.get('warehouse') is not None
+    ]
+    if not cells:
+        return None
+    central = find_legacy_warehouse(WarehouseOriginChoices.CENTRAL)
+    central_labels = {parser.normalize_label('Almacén Central')}
+    if central is not None:
+        central_labels.add(parser.normalize_label(central.name))
+    foreign = [cell for cell in cells if cell[2] not in central_labels]
+    if not foreign:
+        return None
+
+    everything = parser.normalize_label(ALL_WAREHOUSES_LABEL)
+    for sheet, row, label in foreign:
+        if label == everything:
+            return sheet, row, (
+                f'Este libro suma «{ALL_WAREHOUSES_LABEL}». Expórtelo eligiendo el Almacén Central.'
+            )
+    names = {
+        parser.normalize_label(name): name for name in Warehouse.objects.values_list('name', flat=True)
+    }
+    for sheet, row, label in foreign:
+        if label in names:
+            return sheet, row, f'Este libro se exportó del almacén «{names[label]}».'
+    sheet, row, _label = foreign[0]
+    return sheet, row, 'Este libro se exportó de un almacén que no es el Central.'
+

@@ -66,6 +66,14 @@ export const deleteInventoryItem = (id) =>
 export const getKardex = (id, params, warehouseId) =>
   client.get(`/warehouse/inventory/${id}/kardex/`, { params: scoped(params, warehouseId) });
 
+/**
+ * POST /warehouse/inventory/{id}/set-location/ — ubicación en texto libre de un ítem en un almacén
+ * que no es el Central (SYSPCC-046). Máx. 60 caracteres; cadena vacía la borra.
+ * 200 `{ inventory, warehouse, location }`.
+ */
+export const setItemLocation = (id, location, warehouseId) =>
+  client.post(`/warehouse/inventory/${id}/set-location/`, scoped({ location }, warehouseId));
+
 /** GET /warehouse/inventory/categories/ — distinct category list */
 export const getCategories = () =>
   client.get('/warehouse/inventory/categories/');
@@ -88,7 +96,11 @@ export const getMovements = (params, warehouseId) =>
 export const registerEntry = (data, warehouseId) =>
   client.post('/warehouse/movements/entry/', scoped(data, warehouseId));
 
-/** POST /warehouse/movements/batch-entry/ — register multiple entries in one request */
+/**
+ * POST /warehouse/movements/batch-entry/ — register multiple entries in one request.
+ * SYSPCC-046: en un almacén que no es el Central cada línea puede llevar `location` (texto libre,
+ * opcional).
+ */
 export const registerEntryBatch = (data, warehouseId) =>
   client.post('/warehouse/movements/batch-entry/', scoped(data, warehouseId));
 

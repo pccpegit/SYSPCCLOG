@@ -59,14 +59,15 @@ describe('Dashboard', () => {
 });
 
 describe('Inventario en obra', () => {
-  it('muestra el stock de la obra (no el total) y no la ubicación ni el mínimo del Central', async () => {
+  it('muestra el stock de la obra (no el total) y ni la asignación ni el mínimo del Central', async () => {
     renderWithProviders(<InventarioPage />, { warehouse: OBRA });
     const row = await screen.findByRole('row', { name: /casco blanco/i });
     expect(api.getInventory).toHaveBeenCalledWith(expect.any(Object), OBRA_A.id);
     expect(row).toHaveTextContent('3');
     expect(row).not.toHaveTextContent('40');
     expect(row).toHaveTextContent('Con stock');
-    expect(screen.queryByRole('columnheader', { name: 'Ubicación' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /asignar ubicación/i })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Piso')).not.toBeInTheDocument();
     expect(screen.queryByRole('checkbox', { name: /seleccionar/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('option', { name: /bajo mínimo/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /importar excel/i })).not.toBeInTheDocument();

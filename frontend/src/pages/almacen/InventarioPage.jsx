@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import {
   Search, Plus, Package, Download, FileUp, MapPin, ChevronRight, Loader2,
 } from 'lucide-react';
@@ -7,12 +7,15 @@ import {
   getInventory, getCategories, getSummary, getMovementSummary, exportInventory,
 } from '../../api/almacen';
 import { useAuth } from '../../context/useAuth';
-import { useActiveWarehouse, useWarehouseErrors } from '../../context/useActiveWarehouse';
+import { useActiveWarehouse, useWarehouseDirtyGuard, useWarehouseErrors } from '../../context/useActiveWarehouse';
 import { ScopeNote } from '../../components/almacen/scope';
+import SiteLocationCell from '../../components/almacen/SiteLocationCell';
+import useUnsavedLocationsGuard from '../../hooks/useUnsavedLocationsGuard';
+import ConfirmModal from '../../components/ui/ConfirmModal';
 import useFileDownload from '../../hooks/useFileDownload';
 import useFilterAnnouncer from '../../hooks/useFilterAnnouncer';
 import { ASSIGN_LOCATION_ROLES, IMPORT_ROLES, LOCATION_CENTRAL_TEXT } from '../../data/almacenRoles';
-import { FLOOR_OPTIONS, ITEM_TYPE_COLORS, ITEM_TYPE_LABELS } from '../../data/almacenConstants';
+import { FLOOR_OPTIONS, ITEM_TYPE_COLORS, ITEM_TYPE_LABELS, SITE_LOCATION_MAX } from '../../data/almacenConstants';
 import { formatQty, scopeStock, hasAnyRole } from '../../utils/almacen';
 import { ucFirst } from '../../utils/format';
 import AssignLocationModal from '../../components/almacen/AssignLocationModal';
@@ -52,16 +55,20 @@ function buildFilterParams({ search, category, stockState, floor, pendingOnly })
 }
 
 export default function InventarioPage() {
-  const navigate = useNavigate();
   const routerLocation = useLocation();
   const [searchParams] = useSearchParams();
   const { userRoles } = useAuth();
-  const { activeId, isCentral, isAll } = useActiveWarehouse();
+  const { active, activeId, isCentral, isAll } = useActiveWarehouse();
   const { check, describeDownload } = useWarehouseErrors();
   const canAssign = isCentral && hasAnyRole(userRoles, ASSIGN_LOCATION_ROLES);
   const canImport = isCentral && hasAnyRole(userRoles, IMPORT_ROLES);
   // La ubicación por pabellón es del Almacén Central; el stock mínimo solo se vigila allí.
   const showLocation = isCentral || isAll;
+  // SYSPCC-046: en los demás almacenes la ubicación es texto libre, propio de cada uno.
+  const siteStore = !showLocation && active ? active : null;
+  const canEditSite = Boolean(siteStore?.can_operate && siteStore.is_active);
+  // Con las casillas, en tablet la unidad cede su sitio a la ubicación.
+  const unitFrom = siteStore ? 'lg:table-cell' : 'md:table-cell';
   const download = useFileDownload();
 
   const [list, setList] = useState({ status: 'loading', items: [], total: 0 });
@@ -82,7 +89,12 @@ export default function InventarioPage() {
   const [selected, setSelected] = useState(() => new Set());
   const [assignItems, setAssignItems] = useState(null);
   const [showForm, setShowForm] = useState(false);
+  const [notice, setNotice] = useState({ text: '', isError: false });
+  // Ubicaciones que no se pudieron guardar (id → { code, draft, message }).
+  const [failures, setFailures] = useState(() => new Map());
   const requestSeq = useRef(0);
+  // Guardados confirmados (id → { location, seq }): un listado pedido antes no puede pisarlos.
+  const confirmed = useRef(new Map());
   // «Empezar a ubicar» (y el enlace del Dashboard con ?ubicar=1): al llegar el listado de pendientes
   // se abre la asignación del primero.
   const autoStart = useRef(searchParams.get('ubicar') === '1');
@@ -133,7 +145,10 @@ export default function InventarioPage() {
       }, activeId);
       if (seq !== requestSeq.current) return;
       const data = res.data?.results ?? res.data ?? [];
-      const items = Array.isArray(data) ? data : [];
+      const items = (Array.isArray(data) ? data : []).map((item) => {
+        const save = confirmed.current.get(item.id);
+        return save && save.seq >= seq ? { ...item, scope_location: save.location } : item;
+      });
       setList({ status: 'ready', items, total: res.data?.count ?? items.length });
       if (autoStart.current && canAssign) {
         autoStart.current = false;
@@ -155,6 +170,35 @@ export default function InventarioPage() {
     filterKey,
     list.status === 'ready' ? `Mostrando ${list.total} ${list.total === 1 ? 'ítem' : 'ítems'}.` : '',
   );
+
+  // ── Ubicación en almacenes de obra ────────────────────────────────────────
+  const saveLocation = useCallback((id, location) => {
+    confirmed.current.set(id, { location, seq: requestSeq.current });
+    setList((prev) => ({
+      ...prev,
+      items: prev.items.map((i) => (i.id === id ? { ...i, scope_location: location } : i)),
+    }));
+  }, []);
+  const notify = useCallback((text, isError = false) => setNotice({ text, isError }), []);
+  const setFailure = useCallback((id, failure) => setFailures((prev) => {
+    if (!failure && !prev.has(id)) return prev;
+    const next = new Map(prev);
+    if (failure) next.set(id, failure); else next.delete(id);
+    return next;
+  }), []);
+  useWarehouseDirtyGuard(failures.size > 0);
+  const leave = useUnsavedLocationsGuard(failures);
+  const openItem = (id) => leave.to(`/almacen/inventario/${id}`);
+  // Las que quedaron fuera de la vista (otra página o filtro) se listan sobre la tabla.
+  const hiddenFailures = list.status === 'ready'
+    ? [...failures].filter(([id]) => !list.items.some((i) => i.id === id))
+    : [];
+  const showFailedItem = (code) => {
+    setCategory('');
+    setStockState('');
+    changeFilter(setSearch)(code);
+    document.getElementById('inv-search')?.focus();
+  };
 
   // ── Selección ─────────────────────────────────────────────────────────────
   const pageIds = list.items.map((i) => i.id);
@@ -257,7 +301,9 @@ export default function InventarioPage() {
                   type="search"
                   value={search}
                   onChange={(e) => changeFilter(setSearch)(e.target.value)}
-                  placeholder="Buscar por código, descripción, OC o packing list…"
+                  placeholder={siteStore
+                    ? 'Buscar por código, descripción, ubicación, OC o packing list…'
+                    : 'Buscar por código, descripción, OC o packing list…'}
                   className={`${inputCls()} pl-10`}
                 />
               </div>
@@ -300,6 +346,40 @@ export default function InventarioPage() {
 
         <p role="status" aria-live="polite" className="sr-only">{announcement}</p>
 
+        {siteStore && (
+          <>
+            <p id="site-location-help" className="text-sm text-gray-600">
+              {canEditSite
+                ? `Escriba la ubicación: se guarda al pulsar Enter («Siguiente» en la tableta) o al salir de la casilla. La tecla Esc deshace los cambios sin guardar. Para borrarla, deje la casilla vacía. Máximo ${SITE_LOCATION_MAX} caracteres.`
+                : siteStore.is_active
+                  ? 'En este almacén puede ver las ubicaciones, pero no cambiarlas.'
+                  : 'Este almacén está desactivado: puede ver las ubicaciones, pero no cambiarlas.'}
+            </p>
+            {/* Siempre montadas: así cada guardado y cada error se anuncian. */}
+            <p data-testid="location-status" aria-live="polite" className="sr-only">{notice.isError ? '' : notice.text}</p>
+            <p data-testid="location-alert" aria-live="assertive" className="sr-only">{notice.isError ? notice.text : ''}</p>
+          </>
+        )}
+
+        {siteStore && hiddenFailures.length > 0 && (
+          <Banner tone="red">
+            <p className="font-semibold">Ubicaciones sin guardar que no están a la vista:</p>
+            <ul className="mt-1 space-y-2">
+              {hiddenFailures.map(([id, f]) => (
+                <li key={id} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span className="break-all">{f.code}: «{f.draft || 'vacía'}». {f.message}</span>
+                  <button type="button" onClick={() => showFailedItem(f.code)} className={btnSecondary} aria-label={`Ver el ítem ${f.code}`}>
+                    Ver ítem
+                  </button>
+                  <button type="button" onClick={() => setFailure(id, null)} className={btnSecondary} aria-label={`Descartar el cambio de ${f.code}`}>
+                    Descartar
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </Banner>
+        )}
+
         {/* ── Barra de acción masiva ── */}
         {canAssign && selected.size > 0 && (
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 ring-1 ring-emerald-200 dark:ring-emerald-500/30 px-4 py-3">
@@ -329,7 +409,7 @@ export default function InventarioPage() {
             />
           ) : (
             <div className={`overflow-x-auto transition-opacity ${list.status === 'refreshing' ? 'opacity-50' : ''}`} aria-busy={list.status === 'refreshing'}>
-              <table className="w-full text-sm">
+              <table className="w-full text-sm" aria-describedby={siteStore ? 'site-location-help' : undefined}>
                 <caption className="sr-only">Ítems del inventario con su stock y ubicación</caption>
                 <thead>
                   <tr className="bg-gray-50 border-b border-gray-100 text-left">
@@ -346,10 +426,10 @@ export default function InventarioPage() {
                     )}
                     <th scope="col" className={thCls}>Código</th>
                     <th scope="col" className={thCls}>Descripción</th>
-                    <th scope="col" className={`${thCls} hidden md:table-cell`}>Unidad</th>
+                    <th scope="col" className={`${thCls} hidden ${unitFrom}`}>Unidad</th>
                     <th scope="col" className={`${thCls} hidden lg:table-cell`}>Categoría</th>
                     <th scope="col" className={`${thCls} text-right`}>Stock</th>
-                    {showLocation && <th scope="col" className={thCls}>Ubicación</th>}
+                    {(showLocation || siteStore) && <th scope="col" className={thCls}>Ubicación</th>}
                     <th scope="col" className={thCls}>Estado</th>
                     <th scope="col" className="px-3 py-3"><span className="sr-only">Acciones</span></th>
                   </tr>
@@ -362,7 +442,7 @@ export default function InventarioPage() {
                       <tr
                         key={item.id}
                         className="hover:bg-emerald-50/30 dark:hover:bg-emerald-500/10 cursor-pointer transition-colors group"
-                        onClick={() => navigate(`/almacen/inventario/${item.id}`)}
+                        onClick={() => openItem(item.id)}
                       >
                         {canAssign && (
                           <td className="pl-4 pr-1 py-3" onClick={(e) => e.stopPropagation()}>
@@ -384,11 +464,11 @@ export default function InventarioPage() {
                             {item.product_code}
                           </Link>
                         </td>
-                        <td className="px-4 py-3 text-gray-900 font-medium leading-snug min-w-[14rem]">
+                        <td className={`px-4 py-3 text-gray-900 font-medium leading-snug ${siteStore ? 'min-w-[10rem]' : 'min-w-[14rem]'}`}>
                           {item.description}
                           {item.size && <span className="ml-2 text-xs font-normal text-gray-500">Talla {item.size}</span>}
                         </td>
-                        <td className="px-4 py-3 hidden md:table-cell text-xs text-gray-600">{ucFirst(item.unit)}</td>
+                        <td className={`px-4 py-3 hidden ${unitFrom} text-xs text-gray-600`}>{ucFirst(item.unit)}</td>
                         <td className="px-4 py-3 hidden lg:table-cell">
                           <span className={`inline-flex px-2.5 py-1 rounded-lg text-xs font-bold ring-1 ${typeColor}`}>
                             {item.category || ITEM_TYPE_LABELS[item.item_type] || '—'}
@@ -396,6 +476,19 @@ export default function InventarioPage() {
                         </td>
                         <td className="px-4 py-3 text-right text-base font-bold text-gray-900 tabular-nums">{formatQty(stock)}</td>
                         {showLocation && <td className="px-4 py-3"><LocationChip item={item} /></td>}
+                        {siteStore && (
+                          <td className="px-4 py-3 align-top" onClick={(e) => e.stopPropagation()}>
+                            <SiteLocationCell
+                              item={item}
+                              warehouseId={activeId}
+                              canEdit={canEditSite}
+                              failure={failures.get(item.id)}
+                              onSaved={saveLocation}
+                              onNotify={notify}
+                              onFailure={setFailure}
+                            />
+                          </td>
+                        )}
                         <td className="px-4 py-3"><StockStatusChip total={stock} minStock={isCentral ? item.min_stock : 0} /></td>
                         <td className="px-3 py-3 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                           {canAssign && (
@@ -424,6 +517,17 @@ export default function InventarioPage() {
           )}
         </Card>
       </div>
+
+      <ConfirmModal
+        isOpen={leave.pending !== null}
+        title="¿Salir sin guardar?"
+        message={`No se guardó la ubicación de ${[...failures.values()].map((f) => f.code).join(', ')}. Si sale, lo que escribió se perderá.`}
+        confirmText="Salir sin guardar"
+        cancelText="Seguir aquí"
+        confirmColor="bg-rose-600 hover:bg-rose-700"
+        onCancel={leave.stay}
+        onConfirm={leave.confirm}
+      />
 
       {assignItems && (
         <AssignLocationModal

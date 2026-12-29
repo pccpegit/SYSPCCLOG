@@ -56,6 +56,11 @@ describe('api/almacen — escrituras', () => {
     expect(client[method]).toHaveBeenCalledWith(url, { a: 1 });
   });
 
+  it('setItemLocation manda el almacén y el texto (vacío para borrar)', () => {
+    almacen.setItemLocation(7, '', 2);
+    expect(client.post).toHaveBeenCalledWith('/warehouse/inventory/7/set-location/', { location: '', warehouse: 2 });
+  });
+
   it('assignLocations envuelve la lista en {assignments}', () => {
     almacen.assignLocations([{ inventory: 1, location: 'F3-2' }]);
     expect(client.post).toHaveBeenCalledWith('/warehouse/inventory/assign-locations/', {

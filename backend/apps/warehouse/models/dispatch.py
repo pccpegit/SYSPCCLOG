@@ -42,6 +42,15 @@ class WarehouseDispatch(models.Model):
         max_length=10,
         choices=WarehouseOriginChoices.choices,
     )
+    # SYSPCC-043: ``origin`` above is the legacy mirror of this FK.
+    origin_warehouse = models.ForeignKey(
+        'warehouse.Warehouse',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='dispatches',
+        verbose_name=_('almacén de origen'),
+    )
     destination_project = models.ForeignKey(
         'core.Project',
         on_delete=models.SET_NULL,

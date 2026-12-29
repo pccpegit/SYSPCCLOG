@@ -4,8 +4,20 @@ Todos los cambios relevantes de SYSPCC se registran aquí. Formato [Keep a Chang
 
 ## [Sin publicar]
 
+### Agregado
+- Almacén: entidad Almacén (Central, de proyecto, de oficina e histórico de obra); stock, movimientos, vales, despachos e importaciones quedan enlazados a su almacén. Primera etapa del multi-almacén: las pantallas y los permisos por rol no cambian (SYSPCC-043).
+- Comando `sync_warehouse_fk` para asignar almacén a las filas que no lo tengan; corre en el predeploy (SYSPCC-043).
+
+### Cambiado
+- Panel de administración (`/mgmt-panel/`): hay una sección Almacenes sin alta ni borrado; código, clase, proyecto y departamento no se editan. En stock, movimientos y despachos ya enlazados tampoco se editan los campos que determinan su almacén, y en el stock tampoco el ítem (SYSPCC-043).
+- El stock del Almacén Central es uno solo: un movimiento del Central con proyecto descuenta del stock común (SYSPCC-043).
+- Borrar un departamento que tiene un almacén responde 409 (`RESOURCE_IN_USE`) (SYSPCC-043).
+
 ### Corregido
 - Dependencias: `kombu` queda fijado en 5.6.2. La 5.7.0 exige redis-py 6.1 o superior y, con `redis==5.2.1`, Celery no podía conectarse a Redis: una imagen construida de nuevo habría dejado sin tareas en segundo plano a producción (SYSPCC-044).
+
+### Notas de despliegue
+- Antes: diagnóstico SQL de solo lectura y respaldo; desplegar fuera de horario y sin importaciones en curso. Después: correr `sync_warehouse_fk` a mano. La suma de filas repetidas no se deshace con el rollback. Detalle en `docs/08_Guia_Despliegue_DigitalOcean.md`, "Versiones con pasos propios de despliegue" (SYSPCC-043).
 
 ## [1.1.0] - 2026-11-02
 

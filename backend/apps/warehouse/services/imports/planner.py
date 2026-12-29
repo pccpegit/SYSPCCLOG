@@ -31,6 +31,7 @@ from django.utils import timezone
 
 from apps.core.models import Project
 from apps.warehouse.models import Inventory, InventoryMovement, InventoryStock, MovementGroup
+from apps.warehouse.services.scope import central_pool_q
 from apps.warehouse.models.inventory import MAX_STOCK_QUANTITY
 from apps.warehouse.services import catalog, locations
 from apps.warehouse.services.epp import requires_integer_quantity
@@ -813,11 +814,11 @@ class _Planner:
         ids = [e.existing.pk for e in plan.catalog.values() if e.existing is not None]
         db_stock: dict = {}
         for chunk in _chunks(ids):
+            # Only the Central can be imported (``service.SUPPORTED_WAREHOUSES``).
             for inv_id, qty in InventoryStock.objects.filter(
-                inventory_id__in=chunk, warehouse_type=self.warehouse,
-                project__isnull=True, department__isnull=True,
+                central_pool_q(), inventory_id__in=chunk,
             ).values_list('inventory_id', 'quantity'):
-                db_stock[inv_id] = qty
+                db_stock[inv_id] = db_stock.get(inv_id, ZERO) + qty
 
         delta: dict = defaultdict(lambda: ZERO)
         touched: set = set()

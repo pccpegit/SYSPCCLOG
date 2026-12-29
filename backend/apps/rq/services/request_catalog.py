@@ -9,8 +9,8 @@ supplier data.
 
 Pool semantics
 --------------
-"Available" always means the CENTRAL pool: `InventoryStock` rows with
-`warehouse_type=CENTRAL`, `project IS NULL` and `department IS NULL`. This is
+"Available" always means the CENTRAL pool, as defined by
+`apps.warehouse.services.scope.central_pool_q`. This is
 the same pool the receiving flow (`_on_material_received`) feeds and the
 warehouse ledger (SYSPCC-025) sums, so the number a requester sees matches what
 the warehouse can actually hand out.
@@ -23,8 +23,8 @@ from decimal import Decimal
 from django.db.models import Case, DecimalField, IntegerField, Q, Sum, Value, When
 from django.db.models.functions import Coalesce
 
-from apps.core.enums import WarehouseOriginChoices
 from apps.warehouse.models import Inventory, InventoryStock
+from apps.warehouse.services.scope import central_pool_q
 
 logger = logging.getLogger(__name__)
 
@@ -35,15 +35,6 @@ CATALOG_MAX_SEARCH_TOKENS = 5
 
 _QUANTITY = DecimalField(max_digits=14, decimal_places=3)
 _ZERO = Value(Decimal('0'), output_field=_QUANTITY)
-
-
-def _pool_rows_q(prefix: str = '') -> Q:
-    """Q matching the CENTRAL pool rows; `prefix` is the relation path to InventoryStock."""
-    return Q(**{
-        f'{prefix}warehouse_type': WarehouseOriginChoices.CENTRAL,
-        f'{prefix}project__isnull': True,
-        f'{prefix}department__isnull': True,
-    })
 
 
 def normalize_search_term(raw) -> str:
@@ -170,7 +161,7 @@ def search_catalog(raw_term):
         queryset
         .annotate(
             available=Coalesce(
-                Sum('stocks__quantity', filter=_pool_rows_q('stocks__')),
+                Sum('stocks__quantity', filter=central_pool_q('stocks__')),
                 _ZERO,
                 output_field=_QUANTITY,
             ),
@@ -196,7 +187,7 @@ def central_pool_available(inventory_ids) -> dict:
         return {}
     rows = (
         InventoryStock.objects
-        .filter(_pool_rows_q(), inventory_id__in=ids)
+        .filter(central_pool_q(), inventory_id__in=ids)
         .values('inventory_id')
         .annotate(total=Sum('quantity'))
     )

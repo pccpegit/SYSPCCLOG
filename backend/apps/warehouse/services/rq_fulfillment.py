@@ -67,6 +67,7 @@ from apps.warehouse.services.movements import (
     register_entry_batch,
     register_exit_batch,
 )
+from apps.warehouse.services.scope import central_pool_q, get_central_warehouse
 
 logger = logging.getLogger(__name__)
 
@@ -162,25 +163,27 @@ def _lock_items(request):
 
 def _lock_pool(inventory_ids) -> dict:
     """
-    {inventory_id: Decimal} del pool CENTRAL (project y department NULL), con las filas de stock
-    bloqueadas en orden de producto (sin deadlocks). Los productos sin fila no aparecen (0).
+    {inventory_id: Decimal} del pool CENTRAL (ver `services/scope.central_pool_q`), con las filas
+    de stock bloqueadas en orden de producto (sin deadlocks). Los productos sin fila no
+    aparecen (0).
     """
     from apps.warehouse.models import InventoryStock
 
     if not inventory_ids:
         return {}
-    return {
-        row.inventory_id: row.quantity
-        for row in (
-            InventoryStock.objects.select_for_update()
-            .filter(
-                warehouse_type=WarehouseOriginChoices.CENTRAL,
-                project__isnull=True, department__isnull=True,
-                inventory_id__in=sorted(inventory_ids),
-            )
-            .order_by('inventory_id')
-        )
-    }
+    # The warehouse must be committed and visible BEFORE the locking query starts: after waiting
+    # for a row lock PostgreSQL re-checks the row against the statement's snapshot, and a row that
+    # another transaction just adopted would otherwise drop out of the pool.
+    get_central_warehouse()
+    pool: dict = {}
+    for row in (
+        InventoryStock.objects.select_for_update()
+        .filter(central_pool_q(), inventory_id__in=sorted(inventory_ids))
+        .order_by('inventory_id', 'pk')
+    ):
+        # Una fila heredada sin almacén puede convivir con la nueva: se suman.
+        pool[row.inventory_id] = pool.get(row.inventory_id, _ZERO) + row.quantity
+    return pool
 
 
 def _plan_lines(request):
@@ -266,6 +269,7 @@ def _write_documents(request, user, dispatched, *, group_notes, dispatch_notes, 
         dispatched_by=user,
         dispatch_number=group.group_number,
         origin=WarehouseOriginChoices.CENTRAL,
+        origin_warehouse=get_central_warehouse(),
         destination_project=request.project,
         destination_department=request.department,
         dispatch_guide_number=group.internal_guide_number or '',
@@ -820,6 +824,7 @@ def reverse_delivery(request_id, dispatch_id, user, *, reason: str, movement_dat
             dispatched_by=user,
             dispatch_number=entry.group_number,
             origin=original.origin,
+            origin_warehouse=entry.warehouse_obj,
             destination_project=original.destination_project,
             destination_department=original.destination_department,
             dispatch_guide_number=guide,

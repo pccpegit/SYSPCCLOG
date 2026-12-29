@@ -14,7 +14,7 @@ from rest_framework.test import APIClient
 from apps.core.enums import ItemTypeChoices, RoleChoices, WarehouseOriginChoices
 from apps.core.models import Personal, UserRole
 from apps.core.throttling import ThrottleCacheMixin
-from apps.warehouse.models import Inventory, InventoryStock
+from apps.warehouse.models import Inventory, InventoryStock, Warehouse
 
 User = get_user_model()
 
@@ -89,6 +89,15 @@ def client_for(user):
 @pytest.fixture
 def central_warehouse(db):
     return make_user('central_wh', RoleChoices.CENTRAL_WAREHOUSE)
+
+
+@pytest.fixture
+def central_store(db):
+    """
+    The Central ``Warehouse`` row (``central_warehouse`` is the USER with that role). Migration
+    0016 creates it, but any ``transaction=True`` test flushes it away: hence get_or_create.
+    """
+    return Warehouse.objects.get_or_create(code='CENTRAL', defaults={'name': 'Almacén Central', 'kind': 'CENTRAL'})[0]
 
 
 @pytest.fixture

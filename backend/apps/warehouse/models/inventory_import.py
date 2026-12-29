@@ -44,6 +44,15 @@ class InventoryImport(models.Model):
         choices=WarehouseOriginChoices.choices,
         default=WarehouseOriginChoices.CENTRAL,
     )
+    # SYSPCC-043: ``warehouse`` above (= Warehouse.code) stays as the idempotency key.
+    warehouse_obj = models.ForeignKey(
+        'warehouse.Warehouse',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='imports',
+        verbose_name=_('almacén asignado'),
+    )
     file_name = models.CharField(_('nombre del archivo'), max_length=200)
     file_sha256 = models.CharField(_('huella SHA-256'), max_length=64, db_index=True)
     file_bytes = models.BinaryField(_('archivo'), null=True, blank=True, editable=False)

@@ -28,12 +28,13 @@ Complementa a `docs/05_Guia_Despliegue_y_Produccion.md` (servidor propio con Ngi
 14. [Paso 11 — Superusuario y primeros datos](#paso-11--superusuario-y-primeros-datos)
 15. [Paso 12 — Lista de verificación previa a datos reales](#paso-12--lista-de-verificación-previa-a-datos-reales)
 16. [Operación diaria](#operación-diaria)
-17. [Variantes y cambios de nivel](#variantes-y-cambios-de-nivel)
-18. [Destruir todo para no pagar](#destruir-todo-para-no-pagar)
-19. [Solución de problemas](#solución-de-problemas)
-20. [Limitaciones aceptadas](#limitaciones-aceptadas)
-21. [Variables de entorno](#variables-de-entorno)
-22. [Fuentes](#fuentes)
+17. [Versiones con pasos propios de despliegue](#versiones-con-pasos-propios-de-despliegue)
+18. [Variantes y cambios de nivel](#variantes-y-cambios-de-nivel)
+19. [Destruir todo para no pagar](#destruir-todo-para-no-pagar)
+20. [Solución de problemas](#solución-de-problemas)
+21. [Limitaciones aceptadas](#limitaciones-aceptadas)
+22. [Variables de entorno](#variables-de-entorno)
+23. [Fuentes](#fuentes)
 
 ---
 
@@ -586,6 +587,139 @@ doctl apps update "$APP_ID" --spec .do/live.rendered.yaml
 
 **Cambios en `.do/app.yaml`:** la plantilla del repositorio nunca se aplica a una app existente. Si cambia, copia el cambio a mano al spec vivo.
 
+
+---
+
+## Versiones con pasos propios de despliegue
+
+### Multi-almacén, etapa 1 (SYSPCC-043)
+
+Aplica a la primera release que lleve SYSPCC-043 a `main`. **No basta con mergear:** hay pasos antes y después.
+
+**Qué hace.** Crea la tabla de almacenes (`warehouses`) y apunta a su almacén cada fila de stock, vale, movimiento, despacho e importación que ya existe (migraciones `warehouse.0015` y `0016`). Las pantallas no cambian. Con los datos existentes hace además tres cosas que **no se deshacen** revirtiendo código ni migraciones:
+
+- Las filas de stock del Almacén Central atadas a un proyecto o departamento pasan al stock común del Central (desde entonces los requerimientos pueden usarlas).
+- Las filas de stock repetidas del mismo ítem en el mismo almacén se suman en una y las demás se borran.
+- La clave antigua de las filas asignadas (almacén, proyecto, departamento) se normaliza a la de su almacén.
+
+La cantidad total por ítem y tipo de almacén se comprueba antes de confirmar: si cambia, o si queda una fila sin almacén, la migración se cancela entera.
+
+#### 1. Antes: diagnóstico de solo lectura
+
+Se corre contra la base de producción **antes** del merge a `main`, con el esquema actual. Necesita un cliente `psql` y acceso de red temporal al cluster (la base solo admite a la app):
+
+```bash
+CLUSTER_ID=$(doctl databases list --format ID,Name --no-header | awk '$2=="syspcc-pg"{print $1}')
+doctl databases firewalls append "$CLUSTER_ID" --rule ip_addr:<TU_IP>
+
+# Datos de conexión DIRECTA al cluster (no la del pool). La contraseña no queda en el historial.
+export PGHOST=$(doctl databases connection "$CLUSTER_ID" --format Host --no-header)
+export PGPORT=$(doctl databases connection "$CLUSTER_ID" --format Port --no-header)
+export PGDATABASE=syspcc PGUSER=syspcc PGSSLMODE=require
+export PGPASSWORD=$(doctl databases user get "$CLUSTER_ID" syspcc --format Password --no-header)
+
+# default_transaction_read_only: la sesión no puede escribir aunque se pegue algo por error.
+PGOPTIONS='-c default_transaction_read_only=on' psql
+```
+
+```sql
+-- 1. Stock por clase de almacén
+SELECT warehouse_type, (project_id IS NOT NULL) AS con_proyecto, (department_id IS NOT NULL) AS con_depto,
+       COUNT(*) AS filas, COUNT(DISTINCT inventory_id) AS items, SUM(quantity) AS total,
+       SUM((quantity > 0)::int) AS filas_con_stock
+FROM inventory_stock GROUP BY 1,2,3 ORDER BY 1,2,3;
+
+-- 2. Filas repetidas
+SELECT inventory_id, warehouse_type, project_id, department_id, COUNT(*) AS filas, SUM(quantity) AS total
+FROM inventory_stock GROUP BY 1,2,3,4 HAVING COUNT(*) > 1 ORDER BY filas DESC LIMIT 50;
+
+-- 3. Movimientos por almacén, proyecto y tipo
+SELECT warehouse, (project_id IS NOT NULL) AS con_proyecto, movement_type, COUNT(*) AS movs,
+       MIN(created_at)::date AS desde, MAX(created_at)::date AS hasta
+FROM inventory_movements GROUP BY 1,2,3 ORDER BY 1,2,3;
+
+-- 4. Vales y guías GR por almacén
+SELECT warehouse, COUNT(*) AS vales, COUNT(internal_guide_number) AS con_guia,
+       MAX(internal_guide_number) AS ultima_guia
+FROM movement_groups GROUP BY 1 ORDER BY 1;
+
+-- 5. Almaceneros y su proyecto
+SELECT u.username, u.is_active, ur.role, p.code AS proyecto
+FROM user_roles ur JOIN users u ON u.id = ur.user_id LEFT JOIN projects p ON p.id = ur.project_id
+WHERE ur.role IN ('SITE_WAREHOUSE','CENTRAL_WAREHOUSE') ORDER BY ur.role, u.username;
+
+-- 6. Despachos de RQ por origen
+SELECT origin, COUNT(*) FROM warehouse_dispatches GROUP BY 1;
+
+-- 7. Stock frente a movimientos (informativo: la diferencia es stock cargado sin movimiento)
+SELECT s.warehouse_type, SUM(s.quantity) AS stock,
+       (SELECT COALESCE(SUM(CASE WHEN m.movement_type='EXIT' THEN -m.quantity ELSE m.quantity END),0)
+          FROM inventory_movements m WHERE m.warehouse = s.warehouse_type) AS neto_movimientos
+FROM inventory_stock s GROUP BY s.warehouse_type;
+```
+
+Cómo leerlo:
+
+- **Consulta 1:** si solo hay filas `CENTRAL` sin proyecto ni departamento, todo va al Almacén Central sin cambios de contenido. Las filas `CENTRAL` con proyecto o departamento pasarán al stock común: confirma con Logística que es correcto.
+- **Consulta 2:** cada grupo que aparezca se sumará en una sola fila. Guarda el resultado.
+- **Consultas 1, 3, 4 y 6:** un valor de almacén distinto de `CENTRAL`, `SITE` u `OFFICE` hace que la migración falle. No despliegues hasta resolverlo.
+- **Consulta 5:** los `SITE_WAREHOUSE` sin proyecto habrá que asignarlos antes de la etapa siguiente (cada almacenero verá solo su almacén).
+
+#### 2. Antes: respaldo
+
+El cluster tiene respaldos diarios (7 días), pero conviene uno tomado **justo antes** del despliegue. Con las variables del paso anterior (cliente `pg_dump` 16 o superior):
+
+```bash
+mkdir -p ~/respaldos-syspcc && chmod 700 ~/respaldos-syspcc    # fuera del repositorio
+pg_dump -Fc -f ~/respaldos-syspcc/antes-syspcc043-$(date +%Y%m%d-%H%M).dump
+pg_restore -l ~/respaldos-syspcc/antes-syspcc043-*.dump | head   # comprueba que se puede leer
+```
+
+El archivo contiene datos personales: no lo subas a ningún sitio compartido y bórralo cuando la versión esté estable. Al terminar, retira tu IP (`doctl databases firewalls list "$CLUSTER_ID"` y `doctl databases firewalls remove "$CLUSTER_ID" --uuid <UUID>`) y haz `unset PGPASSWORD`.
+
+#### 3. Cuándo desplegar
+
+- **Fuera del horario laboral**, sin nadie registrando entradas o salidas.
+- **Sin importaciones de Excel en curso** (avisa a quienes pueden importar: Almacén Central y Jefe Logístico).
+
+La migración bloquea unos instantes las escrituras de las tablas del almacén; las lecturas siguen.
+
+#### 4. Durante: predeploy
+
+El job `migrate` (`backend/scripts/do-predeploy.sh`) corre `migrate`, `seed_data` y `sync_warehouse_fk`. **Si falla, el despliegue aborta y sigue en línea la versión anterior.** Lee el log antes de reintentar: un bloqueo que no se pudo tomar en 15 s o un deadlock se resuelven reintentando con menos actividad; un `BackfillError` es un problema de datos y hay que corregirlo primero. Si `0015` ya quedó aplicada y falló `0016`, la versión anterior sigue funcionando.
+
+**Conserva el log**: las líneas `warehouse.backfill.stock_row` son el único registro de qué filas se fusionaron o cambiaron de clave. Guárdalo apenas termine, junto al respaldo:
+
+```bash
+doctl apps logs "$APP_ID" migrate --type deploy > ~/respaldos-syspcc/predeploy-syspcc043.log
+```
+
+#### 5. Después: segundo `sync_warehouse_fk` (obligatorio)
+
+Mientras se cambian los contenedores, los antiguos pueden seguir escribiendo filas sin almacén. Cuando el despliegue esté en `ACTIVE`, todavía fuera de horario:
+
+```bash
+doctl apps console "$APP_ID" backend
+# dentro del contenedor:
+python manage.py sync_warehouse_fk    # asigna lo pendiente
+python manage.py sync_warehouse_fk    # debe responder: sync_warehouse_fk: nada que sincronizar.
+```
+
+`nada que sincronizar` significa que ninguna de las cinco tablas tiene filas sin almacén. Para comprobarlo también en SQL (sesión de solo lectura del paso 1), las cinco cuentas deben ser 0:
+
+```sql
+SELECT 'stock' AS tabla, COUNT(*) AS sin_almacen FROM inventory_stock WHERE warehouse_id IS NULL
+UNION ALL SELECT 'vales', COUNT(*) FROM movement_groups WHERE warehouse_obj_id IS NULL
+UNION ALL SELECT 'movimientos', COUNT(*) FROM inventory_movements WHERE warehouse_obj_id IS NULL
+UNION ALL SELECT 'despachos', COUNT(*) FROM warehouse_dispatches WHERE origin_warehouse_id IS NULL
+UNION ALL SELECT 'importaciones', COUNT(*) FROM inventory_imports WHERE warehouse_obj_id IS NULL;
+```
+
+Después haz las verificaciones del Paso 10, revisa el stock de algunos ítems del Central y registra una salida real cuando toque.
+
+#### 6. Rollback
+
+Vuelve a la imagen anterior (panel: *Activity → despliegue anterior → Rollback*) y **no reviertas las migraciones**: las columnas antiguas se siguen escribiendo y la versión anterior las lee. Al volver a desplegar la versión nueva, `sync_warehouse_fk` recoge lo escrito entretanto (repite el paso 5). Las fusiones y normalizaciones de stock no vuelven atrás; para recuperar el estado previo hay que restaurar el respaldo del paso 2, perdiendo todo lo registrado después.
 
 ---
 

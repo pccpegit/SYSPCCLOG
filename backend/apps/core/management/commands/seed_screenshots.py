@@ -170,6 +170,9 @@ class Command(BaseCommand):
         from apps.warehouse.models import (Inventory, InventoryStock, WarehouseReceipt,
                                            WarehouseReceiptItem, WarehouseDispatch,
                                            WarehouseDispatchItem)
+        from apps.warehouse.services.scope import (
+            get_central_warehouse, get_or_create_stock, resolve_legacy_warehouse,
+        )
 
         rng = random.Random(2026)
         now = timezone.now()
@@ -264,10 +267,11 @@ class Command(BaseCommand):
                 created_inv += 1
             for wh in ('CENTRAL', 'SITE'):
                 proj = pick(all_projects) if wh == 'SITE' else None
-                st, screated = InventoryStock.objects.get_or_create(
-                    inventory=inv, warehouse_type=wh, project=proj,
-                    defaults=dict(quantity=Decimal(rng.randint(0, 500))))
+                quantity = Decimal(rng.randint(0, 500))  # drawn even if the row exists
+                st, screated = get_or_create_stock(inv, resolve_legacy_warehouse(wh, proj))
                 if screated:
+                    st.quantity = quantity
+                    st.save(update_fields=['quantity', 'last_updated'])
                     created_stock += 1
         counts['inventario_nuevo'] = created_inv
         counts['stock_nuevo'] = created_stock
@@ -476,6 +480,7 @@ class Command(BaseCommand):
                     dp = WarehouseDispatch.objects.create(
                         request=rq, receipt=receipt, dispatched_by=pick(central_wh),
                         dispatch_number=f'GD-2026-{seq:04d}', origin='CENTRAL',
+                        origin_warehouse=get_central_warehouse(),
                         destination_project=project, destination_department=department,
                         dispatch_guide_number=f'GD-{rng.randint(1000, 9999)}',
                         delivered_at=(now if delivered else None),

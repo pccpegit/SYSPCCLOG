@@ -24,6 +24,7 @@ from apps.core.models import User
 from apps.warehouse.models import Inventory, InventoryStock, InventoryMovement, MovementGroup
 from apps.warehouse.models.inventory import MAX_STOCK_QUANTITY
 from apps.warehouse.services.guides import next_guide_number
+from apps.warehouse.services.scope import get_or_create_stock, resolve_legacy_warehouse
 
 logger = logging.getLogger(__name__)
 
@@ -118,22 +119,9 @@ def _generate_group_number(movement_type: str) -> str:
     return f'{pattern}{seq:04d}'
 
 
-def _get_or_create_stock(inventory, warehouse: str, project_id=None) -> InventoryStock:
-    """Return (or create) the InventoryStock row for the given scope."""
-    from apps.core.models import Project as ProjectModel
-
-    project = None
-    if project_id:
-        project = ProjectModel.objects.filter(pk=project_id).first()
-
-    stock, _ = InventoryStock.objects.get_or_create(
-        inventory=inventory,
-        warehouse_type=warehouse,
-        project=project,
-        department=None,
-        defaults={'quantity': Decimal('0')},
-    )
-    return stock
+def _get_or_create_stock(inventory, warehouse_obj, project_id=None) -> InventoryStock:
+    """Return (or create) the InventoryStock row of the item in that warehouse (SYSPCC-043)."""
+    return get_or_create_stock(inventory, warehouse_obj, project_id)[0]
 
 
 def _upload_group_pdf_sync(group_id: int) -> None:
@@ -297,10 +285,13 @@ def register_entry_batch(
         'destination_personal_id': destination_personal_id,
     }
 
+    warehouse_obj = resolve_legacy_warehouse(warehouse, project_id)
+
     group = MovementGroup.objects.create(
         group_number=_generate_group_number('ENTRY'),
         movement_type='ENTRY',
         warehouse=warehouse,
+        warehouse_obj=warehouse_obj,
         project_id=project_id,
         source_type=source_type,
         supplier_name=supplier_name or '',
@@ -319,7 +310,7 @@ def register_entry_batch(
         incoming[d['inventory_id']] = incoming.get(d['inventory_id'], Decimal('0')) + Decimal(str(d['quantity']))
     for inv_id in sorted(incoming):
         inventory = Inventory.objects.get(pk=inv_id)
-        pre_stock = _get_or_create_stock(inventory, warehouse, project_id)
+        pre_stock = _get_or_create_stock(inventory, warehouse_obj, project_id)
         locked = InventoryStock.objects.select_for_update().get(pk=pre_stock.pk)
         if locked.quantity + incoming[inv_id] > MAX_STOCK_QUANTITY:
             raise ValueError(
@@ -338,6 +329,7 @@ def register_entry_batch(
             inventory=inventory,
             quantity=quantity,
             warehouse=warehouse,
+            warehouse_obj=warehouse_obj,
             project_id=project_id,
             source_type=source_type,
             supplier_name=supplier_name or '',
@@ -351,7 +343,7 @@ def register_entry_batch(
             **header,
         )
 
-        stock = _get_or_create_stock(inventory, warehouse, project_id)
+        stock = _get_or_create_stock(inventory, warehouse_obj, project_id)
         stock.quantity = F('quantity') + quantity
         stock.save(update_fields=['quantity', 'last_updated'])
 
@@ -441,10 +433,11 @@ def register_exit_batch(
             + Decimal(str(item_data['quantity']))
         )
 
+    warehouse_obj = resolve_legacy_warehouse(warehouse, project_id)
     locked_stocks: dict[int, InventoryStock] = {}
     for inv_id in sorted(requested_by_inventory):
         inventory = Inventory.objects.get(pk=inv_id)
-        stock = _get_or_create_stock(inventory, warehouse, project_id)
+        stock = _get_or_create_stock(inventory, warehouse_obj, project_id)
         stock = InventoryStock.objects.select_for_update().get(pk=stock.pk)
         requested = requested_by_inventory[inv_id]
         if stock.quantity < requested:
@@ -477,6 +470,7 @@ def register_exit_batch(
         internal_guide_number=internal_guide_number,
         movement_type='EXIT',
         warehouse=warehouse,
+        warehouse_obj=warehouse_obj,
         project_id=project_id,
         destination_type=destination_type,
         destination_detail=destination_detail or '',
@@ -496,6 +490,7 @@ def register_exit_batch(
             inventory=inventory,
             quantity=quantity,
             warehouse=warehouse,
+            warehouse_obj=warehouse_obj,
             project_id=project_id,
             destination_type=destination_type,
             destination_detail=destination_detail or '',
@@ -627,7 +622,8 @@ def register_adjustment(
     """
     # Same lock pattern as register_exit_batch: hold a row lock for the duration of
     # the transaction so a concurrent adjustment/exit can't race past this check.
-    stock = _get_or_create_stock(inventory, warehouse, project_id)
+    warehouse_obj = resolve_legacy_warehouse(warehouse, project_id)
+    stock = _get_or_create_stock(inventory, warehouse_obj, project_id)
     stock = InventoryStock.objects.select_for_update().get(pk=stock.pk)
 
     qty = Decimal(str(quantity))
@@ -649,6 +645,7 @@ def register_adjustment(
         inventory=inventory,
         quantity=abs(qty),
         warehouse=warehouse,
+        warehouse_obj=warehouse_obj,
         project_id=project_id,
         source_type='ADJUSTMENT' if qty > 0 else '',
         destination_type='ADJUSTMENT' if qty < 0 else '',

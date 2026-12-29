@@ -30,17 +30,17 @@ vínculos de seeds e históricos, que se dejan sin mover a propósito).
 from collections import defaultdict
 from decimal import Decimal
 
-from django.db.models import Exists, OuterRef, Prefetch, Q, Subquery
+from django.db.models import Exists, OuterRef, Prefetch, Q, Subquery, Sum
 
 from apps.core.enums import (
     ApprovalActionChoices,
     MovementTypeChoices,
     RQFlowChoices,
     RQStatusChoices,
-    WarehouseOriginChoices,
 )
 from apps.rq.models import Approval, Request, RequestItem
 from apps.warehouse.services.rq_fulfillment import AUTO_DISPATCH_NOTES_PREFIX
+from apps.warehouse.services.scope import central_outside_pool_q, central_pool_q
 
 # `AUTO_DISPATCH_NOTES_PREFIX` ("Despacho automático RQ <rq_number>") vive en
 # `rq_fulfillment` (única fuente); aquí solo sirve para detectar salidas que SÍ ocurrieron
@@ -122,21 +122,15 @@ def central_scoped_stock():
     """
     from apps.warehouse.models import InventoryStock
 
-    scoped = (
-        InventoryStock.objects
-        .filter(warehouse_type=WarehouseOriginChoices.CENTRAL)
-        .filter(Q(project__isnull=False) | Q(department__isnull=False))
-    )
-    pool_by_inventory = dict(
-        InventoryStock.objects
-        .filter(
-            warehouse_type=WarehouseOriginChoices.CENTRAL,
-            project__isnull=True,
-            department__isnull=True,
-            inventory_id__in=scoped.values('inventory_id'),
+    scoped = InventoryStock.objects.filter(central_outside_pool_q())
+    pool_by_inventory = {
+        row['inventory_id']: row['total']
+        for row in (
+            InventoryStock.objects
+            .filter(central_pool_q(), inventory_id__in=scoped.values('inventory_id'))
+            .values('inventory_id').annotate(total=Sum('quantity')).order_by()
         )
-        .values_list('inventory_id', 'quantity')
-    )
+    }
 
     rows = []
     for stock in (
@@ -189,12 +183,13 @@ def _stock_lookup(inventory_ids, project_ids):
     lookup = {}
     wanted_projects = set(project_ids) | {None}
     for chunk in _chunks(inventory_ids):
-        qs = InventoryStock.objects.filter(
-            warehouse_type=WarehouseOriginChoices.CENTRAL,
-            department__isnull=True,
-            inventory_id__in=chunk,
+        pool = InventoryStock.objects.filter(central_pool_q(), inventory_id__in=chunk)
+        for inv_id, qty in pool.values_list('inventory_id', 'quantity'):
+            lookup[(inv_id, None)] = lookup.get((inv_id, None), Decimal('0')) + qty
+        scoped = InventoryStock.objects.filter(
+            central_outside_pool_q(), department__isnull=True, inventory_id__in=chunk,
         ).values_list('inventory_id', 'project_id', 'quantity')
-        for inv_id, project_id, qty in qs:
+        for inv_id, project_id, qty in scoped:
             if project_id in wanted_projects:
                 lookup[(inv_id, project_id)] = qty
     return lookup

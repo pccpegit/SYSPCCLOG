@@ -37,6 +37,7 @@ from apps.core.management.commands.seed_demo import (
     DEMO_PASSWORD, warn_if_password_generated,
 )
 from apps.core.management.seed_guard import abort_if_production
+from apps.warehouse.services.scope import get_or_create_stock, resolve_legacy_warehouse
 
 # ---------------------------------------------------------------------------
 # Extra users (8) — reuses the DEMO_PASSWORD shared by every demo account.
@@ -487,14 +488,11 @@ class Command(BaseCommand):
                 continue
             project = projects_map.get(proj_code) if proj_code else None
             department = departments_map.get(dept_code) if dept_code else None
-            _, created = InventoryStock.objects.get_or_create(
-                inventory=inv,
-                warehouse_type=wh_type,
-                project=project,
-                department=department,
-                defaults={'quantity': qty},
-            )
+            warehouse = resolve_legacy_warehouse(wh_type, project, department)
+            stock, created = get_or_create_stock(inv, warehouse)
             if created:
+                stock.quantity = qty
+                stock.save(update_fields=['quantity', 'last_updated'])
                 stock_created += 1
 
         self.stdout.write(
@@ -678,6 +676,7 @@ class _RequestBuilder:
             defaults={
                 'movement_type': 'ENTRY',
                 'warehouse': warehouse,
+                'warehouse_obj': resolve_legacy_warehouse(warehouse, project),
                 'project': project,
                 'source_type': 'PURCHASE',
                 'supplier_name': supplier_name,
@@ -697,6 +696,7 @@ class _RequestBuilder:
                         'inventory': item.inventory_item,
                         'quantity': item.quantity,
                         'warehouse': warehouse,
+                        'warehouse_obj': group.warehouse_obj,
                         'project': project,
                         'source_type': 'PURCHASE',
                         'supplier_name': supplier_name,
@@ -713,6 +713,7 @@ class _RequestBuilder:
             defaults={
                 'movement_type': 'EXIT',
                 'warehouse': warehouse,
+                'warehouse_obj': resolve_legacy_warehouse(warehouse, project),
                 'project': project,
                 'destination_type': destination_type,
                 'destination_detail': destination_detail,
@@ -731,6 +732,7 @@ class _RequestBuilder:
                         'inventory': item.inventory_item,
                         'quantity': item.quantity,
                         'warehouse': warehouse,
+                        'warehouse_obj': group.warehouse_obj,
                         'project': project,
                         'destination_type': destination_type,
                         'destination_detail': destination_detail,
@@ -791,6 +793,7 @@ class _RequestBuilder:
                 'dispatched_by': dispatched_by,
                 'dispatch_number': dispatch_number,
                 'origin': origin,
+                'origin_warehouse': resolve_legacy_warehouse(origin),
                 'destination_project': dest_project,
                 'destination_department': dest_department,
                 'dispatch_guide_number': f'GRI-{self._seq}',

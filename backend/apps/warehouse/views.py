@@ -68,6 +68,7 @@ from apps.warehouse.services.onedrive import OneDriveService
 from apps.warehouse.services.pdf_generator import generate_movement_pdf, generate_group_pdf
 from apps.warehouse.throttling import WarehouseExitThrottle, WarehouseLookupThrottle
 from apps.core.enums import WarehouseOriginChoices
+from apps.warehouse.services.scope import central_pool_q
 from apps.core.utils.excel import sanitize_excel_value, truncate_for_export
 
 logger = logging.getLogger(__name__)
@@ -476,7 +477,7 @@ class InventoryViewSet(RejectNulQueryParamsMixin, viewsets.ModelViewSet):
 
             if inventory:
                 central_stock = InventoryStock.objects.filter(
-                    inventory=inventory, warehouse_type='CENTRAL'
+                    central_pool_q(), inventory=inventory
                 ).first()
                 site_stock = InventoryStock.objects.filter(
                     inventory=inventory, warehouse_type='SITE', project_id=project_id

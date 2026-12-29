@@ -5,6 +5,7 @@ Custom exception handler and exception classes for SYSPCCLOG.
 from rest_framework.views import exception_handler
 from rest_framework.response import Response
 from rest_framework import status
+from rest_framework.exceptions import APIException
 
 
 def custom_exception_handler(exc, context):
@@ -34,6 +35,14 @@ def custom_exception_handler(exc, context):
         response.data = error_data
 
     return response
+
+
+class ResourceInUseError(APIException):
+    """A record cannot be deleted because other records protect it (HTTP 409)."""
+
+    status_code = status.HTTP_409_CONFLICT
+    default_detail = 'No se puede eliminar porque tiene registros asociados.'
+    default_code = 'RESOURCE_IN_USE'
 
 
 class WorkflowError(Exception):

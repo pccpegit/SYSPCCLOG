@@ -1151,6 +1151,11 @@ class Command(BaseCommand):
 
         from apps.core.models import AnnualPlan, AnnualPlanLine
         dept_codes = [d['code'] for d in DEMO_DEPARTMENTS]
+        # SYSPCC-043: warehouses protect their project/department, so they go first.
+        from django.db.models import Q
+        self._delete_demo_warehouses(
+            Q(project__code__in=[p['code'] for p in DEMO_PROJECTS]) | Q(department__code__in=dept_codes)
+        )
         AnnualPlan.objects.filter(department__code__in=dept_codes).delete()
         Department.objects.filter(code__in=dept_codes).delete()
         self.stdout.write('  Deleted demo departments and annual plans.')
@@ -1951,11 +1956,37 @@ class Command(BaseCommand):
             if not RequestItem.objects.filter(request=request, line_number=line_num).exists():
                 RequestItem.objects.create(request=request, **item_data)
 
+    def _delete_demo_warehouses(self, demo_q):
+        """
+        Stock of a demo warehouse is deleted with it (as the project cascade did) and whatever
+        history still points there moves to the historical site pool (as SET_NULL did).
+        """
+        from apps.warehouse.models import (
+            InventoryMovement, InventoryStock, MovementGroup, Warehouse, WarehouseDispatch,
+        )
+        from apps.warehouse.services.scope import resolve_legacy_warehouse
+
+        demo = list(Warehouse.objects.filter(demo_q))
+        if not demo:
+            return
+        InventoryStock.objects.filter(warehouse__in=demo).delete()
+        references = [
+            (MovementGroup, 'warehouse_obj'), (InventoryMovement, 'warehouse_obj'),
+            (WarehouseDispatch, 'origin_warehouse'),
+        ]
+        for model, field in references:
+            pending = model.objects.filter(**{f'{field}__in': demo})
+            if pending.exists():
+                pending.update(**{field: resolve_legacy_warehouse('SITE')})
+        Warehouse.objects.filter(pk__in=[w.pk for w in demo]).delete()
+
     # -----------------------------------------------------------------------
     # Inventory & Stock seeding
     # -----------------------------------------------------------------------
 
     def _seed_inventory(self, Inventory, InventoryStock, projects_map, departments_map):
+        from apps.warehouse.services.scope import get_or_create_stock, resolve_legacy_warehouse
+
         self.stdout.write('Seeding demo inventory items and stock levels...')
         inv_created = 0
         inv_updated = 0
@@ -1995,19 +2026,14 @@ class Command(BaseCommand):
             project = projects_map.get(proj_code) if proj_code else None
             department = departments_map.get(dept_code) if dept_code else None
 
-            stock, created = InventoryStock.objects.get_or_create(
-                inventory=inv,
-                warehouse_type=wh_type,
-                project=project,
-                department=department,
-                defaults={'quantity': qty},
-            )
-            if not created:
-                stock.quantity = qty
-                stock.save(update_fields=['quantity'])
-                stock_updated += 1
-            else:
+            warehouse = resolve_legacy_warehouse(wh_type, project, department)
+            stock, created = get_or_create_stock(inv, warehouse)
+            stock.quantity = qty
+            stock.save(update_fields=['quantity', 'last_updated'])
+            if created:
                 stock_created += 1
+            else:
+                stock_updated += 1
 
         self.stdout.write(
             self.style.SUCCESS(

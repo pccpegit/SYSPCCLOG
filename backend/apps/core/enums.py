@@ -24,6 +24,14 @@ class WarehouseOriginChoices(models.TextChoices):
     OFFICE = 'OFFICE', _('Almacén/Bodega de Oficina')
 
 
+class WarehouseKindChoices(models.TextChoices):
+    """SYSPCC-043: clase de un almacén (entidad ``warehouse.Warehouse``)."""
+    CENTRAL = 'CENTRAL', _('Central')
+    PROJECT = 'PROJECT', _('De proyecto')
+    OFFICE = 'OFFICE', _('De oficina')
+    LEGACY = 'LEGACY', _('Histórico')
+
+
 class RoleChoices(models.TextChoices):
     # Common roles
     REQUESTER = 'REQUESTER', _('Solicitante')

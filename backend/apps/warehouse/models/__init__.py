@@ -4,8 +4,10 @@ from .movement import GuideSequence, MovementGroup, InventoryMovement
 from .onedrive_token import OneDriveToken
 from .receipt import WarehouseReceipt, WarehouseReceiptItem
 from .dispatch import WarehouseDispatch, WarehouseDispatchItem
+from .warehouse import Warehouse
 
 __all__ = [
+    'Warehouse',
     'Inventory',
     'InventoryStock',
     'InventoryImport',

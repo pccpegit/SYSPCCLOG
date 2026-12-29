@@ -23,6 +23,7 @@ from django.utils import timezone
 
 from apps.core.models import Personal, Project
 from apps.warehouse.models import InventoryImport, InventoryImportStatus
+from apps.warehouse.services.scope import resolve_legacy_warehouse
 from apps.warehouse.services.imports import applier, parser, planner
 from apps.warehouse.services.imports.errors import ImportConflict, ImportFileError, ImportNotConfirmable
 
@@ -128,6 +129,7 @@ def create_preview(
     imp = InventoryImport.objects.create(
         uploaded_by=user,
         warehouse=warehouse,
+        warehouse_obj=resolve_legacy_warehouse(warehouse),
         file_name=name,
         file_sha256=sha,
         file_bytes=data,
@@ -273,12 +275,15 @@ def _confirm_locked(imp, user, expected_digest, project_map, destination_map, ac
         ) from None
 
     imp.status = InventoryImportStatus.CONFIRMED
+    imp.warehouse_obj = resolve_legacy_warehouse(imp.warehouse)  # previews of the previous release
     imp.confirmed_at = timezone.now()
     imp.result = {**result, 'confirmed_by': user.id}
     imp.options = {**imp.options, 'project_map': {key: value for key, value in projects.items()}}
     _scrub(imp)
     try:
-        imp.save(update_fields=['status', 'confirmed_at', 'result', 'options', 'file_bytes', 'summary'])
+        imp.save(update_fields=[
+            'status', 'confirmed_at', 'result', 'options', 'file_bytes', 'summary', 'warehouse_obj',
+        ])
     except IntegrityError:
         raise ImportConflict('file_already_imported', 'Este libro ya fue importado.') from None
     logger.info(

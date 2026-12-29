@@ -4,6 +4,9 @@ Todos los cambios relevantes de SYSPCC se registran aquí. Formato [Keep a Chang
 
 ## [Sin publicar]
 
+### Corregido
+- Dependencias: `kombu` queda fijado en 5.6.2. La 5.7.0 exige redis-py 6.1 o superior y, con `redis==5.2.1`, Celery no podía conectarse a Redis: una imagen construida de nuevo habría dejado sin tareas en segundo plano a producción (SYSPCC-044).
+
 ## [1.1.0] - 2026-11-02
 
 ### Agregado

@@ -4,6 +4,10 @@ Todos los cambios relevantes de SYSPCC se registran aquí. Formato [Keep a Chang
 
 ## [Sin publicar]
 
+## [1.2.0] - 2026-12-29
+
+Multi-almacén: un almacén por obra además del Almacén Central, cada almacenero con el suyo, y traslados entre almacenes (SYSPCC-043 a SYSPCC-048).
+
 ### Agregado
 - Almacén: entidad Almacén (Central, de proyecto, de oficina e histórico de obra); stock, movimientos, vales, despachos e importaciones quedan enlazados a su almacén. Primera etapa (base) del multi-almacén (SYSPCC-043).
 - Comando `sync_warehouse_fk` para asignar almacén a las filas que no lo tengan; corre en el predeploy (SYSPCC-043).

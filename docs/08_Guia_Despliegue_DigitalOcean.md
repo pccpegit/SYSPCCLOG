@@ -28,12 +28,13 @@ Complementa a `docs/05_Guia_Despliegue_y_Produccion.md` (servidor propio con Ngi
 14. [Paso 11 — Superusuario y primeros datos](#paso-11--superusuario-y-primeros-datos)
 15. [Paso 12 — Lista de verificación previa a datos reales](#paso-12--lista-de-verificación-previa-a-datos-reales)
 16. [Operación diaria](#operación-diaria)
-17. [Variantes y cambios de nivel](#variantes-y-cambios-de-nivel)
-18. [Destruir todo para no pagar](#destruir-todo-para-no-pagar)
-19. [Solución de problemas](#solución-de-problemas)
-20. [Limitaciones aceptadas](#limitaciones-aceptadas)
-21. [Variables de entorno](#variables-de-entorno)
-22. [Fuentes](#fuentes)
+17. [Versiones con pasos propios de despliegue](#versiones-con-pasos-propios-de-despliegue)
+18. [Variantes y cambios de nivel](#variantes-y-cambios-de-nivel)
+19. [Destruir todo para no pagar](#destruir-todo-para-no-pagar)
+20. [Solución de problemas](#solución-de-problemas)
+21. [Limitaciones aceptadas](#limitaciones-aceptadas)
+22. [Variables de entorno](#variables-de-entorno)
+23. [Fuentes](#fuentes)
 
 ---
 
@@ -586,6 +587,357 @@ doctl apps update "$APP_ID" --spec .do/live.rendered.yaml
 
 **Cambios en `.do/app.yaml`:** la plantilla del repositorio nunca se aplica a una app existente. Si cambia, copia el cambio a mano al spec vivo.
 
+
+---
+
+## Versiones con pasos propios de despliegue
+
+### Multi-almacén, etapa 1 (SYSPCC-043)
+
+Aplica a la primera release que lleve SYSPCC-043 a `main`. **No basta con mergear:** hay pasos antes y después.
+
+Si sale en la misma release que la etapa 2 (SYSPCC-045, más abajo), se hacen los pasos de las dos, y las pantallas y permisos sí cambian.
+
+**Qué hace.** Crea la tabla de almacenes (`warehouses`) y apunta a su almacén cada fila de stock, vale, movimiento, despacho e importación que ya existe (migraciones `warehouse.0015` y `0016`). Las pantallas no cambian. Con los datos existentes hace además tres cosas que **no se deshacen** revirtiendo código ni migraciones:
+
+- Las filas de stock del Almacén Central atadas a un proyecto o departamento pasan al stock común del Central (desde entonces los requerimientos pueden usarlas).
+- Las filas de stock repetidas del mismo ítem en el mismo almacén se suman en una y las demás se borran.
+- La clave antigua de las filas asignadas (almacén, proyecto, departamento) se normaliza a la de su almacén.
+
+La cantidad total por ítem y tipo de almacén se comprueba antes de confirmar: si cambia, o si queda una fila sin almacén, la migración se cancela entera.
+
+**Ensayo de la actualización (v1.1.0 → v1.2.0, SYSPCC-049).** Probado en PostgreSQL 16, desde una base creada y usada con la v1.1.0: la migración, sumas de stock por ítem y tipo idénticas antes y después, fusión de duplicados con rastro en el log, la versión anterior operando sobre el esquema nuevo (como en la ventana de despliegue), el segundo `sync_warehouse_fk` idempotente y la vuelta atrás de imagen. **No** probado: datos de producción, gran volumen, App Platform (ni la configuración de producción, PgBouncer o TLS), tráfico simultáneo con `migrate`, ni el frontend y el worker de Celery.
+
+#### 1. Antes: diagnóstico de solo lectura
+
+Se corre contra la base de producción **antes** del merge a `main`, con el esquema actual. Necesita un cliente `psql` y acceso de red temporal al cluster (la base solo admite a la app):
+
+```bash
+CLUSTER_ID=$(doctl databases list --format ID,Name --no-header | awk '$2=="syspcc-pg"{print $1}')
+doctl databases firewalls append "$CLUSTER_ID" --rule ip_addr:<TU_IP>
+
+# Datos de conexión DIRECTA al cluster (no la del pool). La contraseña no queda en el historial.
+export PGHOST=$(doctl databases connection "$CLUSTER_ID" --format Host --no-header)
+export PGPORT=$(doctl databases connection "$CLUSTER_ID" --format Port --no-header)
+export PGDATABASE=syspcc PGUSER=syspcc PGSSLMODE=require
+export PGPASSWORD=$(doctl databases user get "$CLUSTER_ID" syspcc --format Password --no-header)
+
+# default_transaction_read_only: la sesión no puede escribir aunque se pegue algo por error.
+PGOPTIONS='-c default_transaction_read_only=on' psql
+```
+
+```sql
+-- 1. Stock por clase de almacén
+SELECT warehouse_type, (project_id IS NOT NULL) AS con_proyecto, (department_id IS NOT NULL) AS con_depto,
+       COUNT(*) AS filas, COUNT(DISTINCT inventory_id) AS items, SUM(quantity) AS total,
+       SUM((quantity > 0)::int) AS filas_con_stock
+FROM inventory_stock GROUP BY 1,2,3 ORDER BY 1,2,3;
+
+-- 2. Filas que la migración va a fusionar (agrupadas por el almacén de destino)
+SELECT s.inventory_id,
+       CASE s.warehouse_type WHEN 'CENTRAL' THEN 'CENTRAL'
+            WHEN 'SITE' THEN 'SITE:' || COALESCE(s.project_id::text,'-')
+            WHEN 'OFFICE' THEN 'OFFICE:' || COALESCE(s.department_id::text,'-')
+            ELSE s.warehouse_type END AS destino,
+       COUNT(*) AS filas, SUM(s.quantity) AS total
+FROM inventory_stock s GROUP BY 1,2 HAVING COUNT(*) > 1 ORDER BY 1,2;
+
+-- 3. Movimientos por almacén, proyecto y tipo
+SELECT warehouse, (project_id IS NOT NULL) AS con_proyecto, movement_type, COUNT(*) AS movs,
+       MIN(created_at)::date AS desde, MAX(created_at)::date AS hasta
+FROM inventory_movements GROUP BY 1,2,3 ORDER BY 1,2,3;
+
+-- 4. Vales y guías GR por almacén
+SELECT warehouse, COUNT(*) AS vales, COUNT(internal_guide_number) AS con_guia,
+       MAX(internal_guide_number) AS ultima_guia
+FROM movement_groups GROUP BY 1 ORDER BY 1;
+
+-- 5. Almaceneros y su proyecto
+SELECT u.username, u.is_active, ur.role, p.code AS proyecto
+FROM user_roles ur JOIN users u ON u.id = ur.user_id LEFT JOIN projects p ON p.id = ur.project_id
+WHERE ur.role IN ('SITE_WAREHOUSE','CENTRAL_WAREHOUSE') ORDER BY ur.role, u.username;
+
+-- 6. Despachos de RQ por origen
+SELECT origin, COUNT(*) FROM warehouse_dispatches GROUP BY 1;
+
+-- 7. Stock frente a movimientos (informativo: la diferencia es stock cargado sin movimiento)
+SELECT s.warehouse_type, SUM(s.quantity) AS stock,
+       (SELECT COALESCE(SUM(CASE WHEN m.movement_type='EXIT' THEN -m.quantity ELSE m.quantity END),0)
+          FROM inventory_movements m WHERE m.warehouse = s.warehouse_type) AS neto_movimientos
+FROM inventory_stock s GROUP BY s.warehouse_type;
+```
+
+Cómo leerlo:
+
+- **Consulta 1:** si solo hay filas `CENTRAL` sin proyecto ni departamento, todo va al Almacén Central sin cambios de contenido. Las filas `CENTRAL` con proyecto o departamento pasarán al stock común: confirma con Logística que es correcto.
+- **Consulta 1, número de filas:** si en total hay más de unos miles de filas de stock, mide antes la migración `0016` sobre una copia: retiene las escrituras del almacén mientras corre y el ensayo solo la midió con poco volumen (unas cien filas).
+- **Consulta 2:** cada fila es un ítem (`inventory_id`) que tiene `filas` filas de stock con un mismo almacén de destino: la migración las deja en una sola, con la cantidad `total`, y borra las otras (`filas` − 1). Destino `CENTRAL` junta todo el Central, con o sin proyecto o departamento; `SITE:<id>` es la obra de ese proyecto y `OFFICE:<id>` la oficina de ese departamento (ids internos; `-` significa sin proyecto o departamento). Un mismo ítem puede salir en varios destinos. Si no devuelve filas, no habrá fusiones con los datos de ese momento. Guarda el resultado.
+- **Consultas 1, 3, 4 y 6:** un valor de almacén distinto de `CENTRAL`, `SITE` u `OFFICE` hace que la migración falle. No despliegues hasta resolverlo.
+- **Consulta 5:** los `SITE_WAREHOUSE` sin proyecto habrá que asignarlos antes de la etapa siguiente (cada almacenero verá solo su almacén).
+
+#### 2. Antes: respaldo
+
+El cluster tiene respaldos diarios (7 días), pero conviene uno tomado **justo antes** del despliegue. Con las variables del paso anterior (cliente `pg_dump` 16 o superior):
+
+```bash
+mkdir -p ~/respaldos-syspcc && chmod 700 ~/respaldos-syspcc    # fuera del repositorio
+pg_dump -Fc -f ~/respaldos-syspcc/antes-syspcc043-$(date +%Y%m%d-%H%M).dump
+pg_restore -l ~/respaldos-syspcc/antes-syspcc043-*.dump | head   # comprueba que se puede leer
+```
+
+El archivo contiene datos personales: no lo subas a ningún sitio compartido y bórralo cuando la versión esté estable. Al terminar, retira tu IP (`doctl databases firewalls list "$CLUSTER_ID"` y `doctl databases firewalls remove "$CLUSTER_ID" --uuid <UUID>`) y haz `unset PGPASSWORD`.
+
+#### 3. Cuándo desplegar
+
+- **Fuera del horario laboral**, sin nadie registrando entradas o salidas.
+- **Sin importaciones de Excel en curso** (avisa a quienes pueden importar: Almacén Central y Jefe Logístico).
+- **Sin desactivar almacenes ni borrar proyectos o departamentos** mientras dure el despliegue (ni durante un rollback). La versión anterior sigue escribiendo en almacenes desactivados y no puede borrar un proyecto que ya tiene almacén (la base lo rechaza; que la pantalla muestre un error 500 es deducido).
+
+La migración bloquea unos instantes las escrituras de las tablas del almacén; las lecturas siguen.
+
+#### 4. Durante: predeploy
+
+El job `migrate` (`backend/scripts/do-predeploy.sh`) corre `migrate`, `seed_data` y `sync_warehouse_fk`. **Si falla, el despliegue aborta y sigue en línea la versión anterior.** Lee el log antes de reintentar: un bloqueo que no se pudo tomar en 15 s o un deadlock se resuelven reintentando con menos actividad; un `BackfillError` es un problema de datos y hay que corregirlo primero. Si `0015` ya quedó aplicada y falló `0016`, la versión anterior sigue funcionando.
+
+**Conserva el log**: las líneas `warehouse.backfill.stock_row` son el único registro de qué filas se fusionaron o cambiaron de clave. Guárdalo apenas termine, junto al respaldo:
+
+```bash
+doctl apps logs "$APP_ID" migrate --type deploy > ~/respaldos-syspcc/predeploy-syspcc043.log
+```
+
+#### 5. Después: segundo `sync_warehouse_fk` (obligatorio)
+
+Mientras se cambian los contenedores, los antiguos pueden seguir escribiendo filas sin almacén. **En cuanto el despliegue esté en `ACTIVE`, y antes de avisar a los usuarios que pueden operar**, córrelo: hasta entonces, lo que la versión anterior registró durante la ventana puede no aparecer en su almacén (un ingreso al Central indicando proyecto no cuenta ni se puede entregar; que tampoco se vea el stock de un proyecto que aún no tiene almacén es deducido). Repítelo cada vez que vuelvas a desplegar la versión nueva después de un rollback.
+
+```bash
+doctl apps console "$APP_ID" backend
+# dentro del contenedor:
+python manage.py sync_warehouse_fk    # asigna lo pendiente
+python manage.py sync_warehouse_fk    # debe responder: sync_warehouse_fk: nada que sincronizar.
+```
+
+Copia la salida de la consola a un archivo junto al respaldo: sus líneas `warehouse.backfill.stock_row` listan las filas que este paso fusiona, y no están en el log del job `migrate` (que la consola de DigitalOcean no la conserve es deducido).
+
+`nada que sincronizar` significa que ninguna de las cinco tablas tiene filas sin almacén. Para comprobarlo también en SQL (sesión de solo lectura del paso 1), las cinco cuentas deben ser 0:
+
+```sql
+SELECT 'stock' AS tabla, COUNT(*) AS sin_almacen FROM inventory_stock WHERE warehouse_id IS NULL
+UNION ALL SELECT 'vales', COUNT(*) FROM movement_groups WHERE warehouse_obj_id IS NULL
+UNION ALL SELECT 'movimientos', COUNT(*) FROM inventory_movements WHERE warehouse_obj_id IS NULL
+UNION ALL SELECT 'despachos', COUNT(*) FROM warehouse_dispatches WHERE origin_warehouse_id IS NULL
+UNION ALL SELECT 'importaciones', COUNT(*) FROM inventory_imports WHERE warehouse_obj_id IS NULL;
+```
+
+Después haz las verificaciones del Paso 10, revisa el stock de algunos ítems del Central y registra una salida real cuando toque.
+
+#### 6. Rollback
+
+> **Antes de volver a una imagen anterior**, si ya se usaron los despachos al almacén de obra, es obligatorio apagar sus interruptores y cerrar los traslados de requerimientos: sigue la [etapa 6, «Volver atrás»](#4-volver-atrás). Si se omite, se puede duplicar material.
+
+Vuelve a la imagen anterior (panel: *Activity → despliegue anterior → Rollback*) y **no reviertas las migraciones**: las columnas antiguas se siguen escribiendo y la versión anterior las lee. Mientras dure, no desactives almacenes ni borres proyectos o departamentos. Al volver a desplegar la versión nueva, `sync_warehouse_fk` recoge lo escrito entretanto (repite el paso 5 en cuanto esté en `ACTIVE`). Las fusiones y normalizaciones de stock no vuelven atrás; para recuperar el estado previo hay que restaurar el respaldo del paso 2, perdiendo todo lo registrado después.
+
+Después del paso 5, comprueba (sesión de solo lectura del paso 1) que no haya quedado stock en almacenes desactivados. Si aparece, reactiva ese almacén y traslada el material:
+
+```sql
+SELECT w.code, w.name, COUNT(*) AS filas, SUM(s.quantity) AS cantidad
+FROM inventory_stock s JOIN warehouses w ON w.id = s.warehouse_id
+WHERE NOT w.is_active AND s.quantity > 0
+GROUP BY w.code, w.name ORDER BY w.code;
+```
+
+### Multi-almacén, etapa 2 (SYSPCC-045)
+
+Aplica a la primera release que lleve SYSPCC-045 a `main`. No trae migraciones, pero **cambia quién ve cada almacén**: sin preparar usuarios y almacenes, los almaceneros de obra quedan sin stock a la vista y sin poder registrar. Si la release incluye también la etapa 1, haz antes todos sus pasos (arriba).
+
+**Qué cambia para quien opera.** El Almacén de Obra ve solo el almacén de su proyecto; el Almacén Central, solo el Central; Logística, todos. Quien no tiene almacén ve «Sin almacén asignado» y, si es Almacén de Obra, solo puede confirmar recepciones en «RQ Pendientes».
+
+#### 1. Antes o inmediatamente después de desplegar
+
+1. **Proyecto de cada almacenero de obra** (se puede hacer antes): en `/sistema`, usuario con rol *Almacén de Obra*, elegir el proyecto en la fila de ese rol.
+2. **Almacén de cada proyecto** (solo después de desplegar: la pantalla llega con esta versión): el Jefe Logístico lo crea en `/almacen/almacenes`. La migración de la etapa 1 solo los crea para proyectos que ya tenían stock o movimientos de obra. Comprueba antes que exista al menos un usuario activo con rol Jefe Logístico.
+
+#### 2. Comprobación (consultas de solo lectura)
+
+Con la sesión `psql` de solo lectura del paso 1 de la etapa 1 (incluye abrir y retirar el acceso al cluster). La primera sirve antes y después; las otras necesitan la tabla `warehouses`.
+
+```sql
+-- A. Almaceneros de obra activos sin ningún proyecto asignado
+SELECT u.username FROM users u
+WHERE u.is_active
+  AND EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id = u.id AND r.role = 'SITE_WAREHOUSE')
+  AND NOT EXISTS (SELECT 1 FROM user_roles r
+                  WHERE r.user_id = u.id AND r.role = 'SITE_WAREHOUSE' AND r.project_id IS NOT NULL)
+ORDER BY u.username;
+
+-- B. Proyectos activos sin almacén (no todos tienen que tenerlo: crea los que operan almacén)
+SELECT p.code, p.name FROM projects p
+WHERE p.is_active
+  AND NOT EXISTS (SELECT 1 FROM warehouses w WHERE w.kind = 'PROJECT' AND w.project_id = p.id)
+ORDER BY p.code;
+
+-- C. Almaceneros de obra cuyo proyecto no tiene un almacén activo
+SELECT u.username, p.code
+FROM user_roles r JOIN users u ON u.id = r.user_id JOIN projects p ON p.id = r.project_id
+WHERE r.role = 'SITE_WAREHOUSE' AND u.is_active
+  AND NOT EXISTS (SELECT 1 FROM warehouses w
+                  WHERE w.kind = 'PROJECT' AND w.project_id = p.id AND w.is_active)
+ORDER BY u.username, p.code;
+
+-- D. ¿Queda stock en el almacén de obra histórico?
+SELECT COUNT(*) AS filas, COALESCE(SUM(s.quantity), 0) AS cantidad
+FROM inventory_stock s JOIN warehouses w ON w.id = s.warehouse_id
+WHERE w.code = 'SITE';
+```
+
+A y C deben salir vacías antes de dar por terminado el despliegue.
+
+#### 3. Stock del almacén de obra histórico
+
+El stock de obra anterior que no tenía proyecto queda en el almacén histórico (`SITE`), que solo ve Logística y desde el que nadie puede entregar material a trabajadores. Para pasarlo al almacén de un proyecto:
+
+- Hazlo **sin actividad** en esos almacenes, después de `sync_warehouse_fk` y con el almacén destino ya creado y activo.
+- Todo el histórico va a **un solo proyecto**. Confirma con Logística cuál; no hay un comando para deshacerlo, así que toma antes un respaldo (paso 2 de la etapa 1).
+
+```bash
+doctl apps console "$APP_ID" backend
+# dentro del contenedor:
+python manage.py assign_legacy_site_warehouse --project <código> --dry-run   # no modifica nada
+python manage.py assign_legacy_site_warehouse --project <código>
+```
+
+Compara la cantidad de la simulación con la consulta D, y guarda la salida: si había ítems repetidos en origen y destino, se suman. Una segunda ejecución responde «No hay nada que asignar».
+
+#### 4. Avisar que recarguen la página
+
+Las pestañas abiertas antes del despliegue siguen con la versión anterior: **Movimientos y el Vale muestran error** hasta recargar (F5). Avisa a los usuarios del almacén.
+
+#### 5. Después
+
+Entra con un Almacén de Obra, un Almacén Central y un usuario de Logística: cada uno debe ver en la cabecera solo los almacenes que le corresponden.
+
+#### 6. Rollback
+
+> **Antes del rollback**, cumple la condición obligatoria de la [etapa 6, «Volver atrás»](#4-volver-atrás) sobre los despachos al almacén de obra.
+
+> **El rollback quita la restricción por almacén:** con la imagen anterior, cualquier usuario con rol *Almacén de Obra* vuelve a ver el stock de todas las obras y puede operarlo y consumirlo. Mantén el rollback lo más corto posible y avisa antes a los almaceneros.
+
+Vuelve a la imagen anterior. No hay migraciones que revertir. Los almacenes creados y el resultado de `assign_legacy_site_warehouse` permanecen.
+
+### Multi-almacén, etapa 3 (SYSPCC-046)
+
+No añade pasos de despliegue: sin migraciones ni variables de entorno nuevas, y las carpetas de OneDrive de los almacenes distintos del Central (`Documentos/SYSPCC-Almacen/Almacenes/<código>/`) no hay que crearlas a mano. Si sale en la misma release que las etapas 1 o 2, se hacen sus pasos (arriba).
+
+### Multi-almacén, etapas 4 y 5: traslados (SYSPCC-047)
+
+Aplica a la primera release que lleve SYSPCC-047 a `main`. Si la release incluye también las etapas 1 o 2, haz sus pasos (arriba). No hay variables de entorno ni dependencias nuevas.
+
+#### 1. Durante: predeploy
+
+El job `migrate` aplica `warehouse.0017`, que solo crea las tablas `warehouse_transfers` y `warehouse_transfer_items` con sus índices y restricciones (los cambios de opciones de columnas existentes no ejecutan SQL). La versión anterior sigue funcionando mientras se cambian los contenedores, pero no conoce los traslados: **no registres traslados hasta que el despliegue esté en `ACTIVE`** y pide a los usuarios del almacén que recarguen la página (F5).
+
+#### 2. Después: qué revisar
+
+Crea el almacén de cada proyecto si aún no existe (etapa 2) y comprueba que en `/almacen/traslados` los destinos sean los esperados. Pasados los primeros días de uso, con la sesión `psql` de solo lectura del paso 1 de la etapa 1 (incluye abrir y retirar el acceso al cluster):
+
+```sql
+-- A. Traslados en tránsito (material que no está en ningún almacén), el más antiguo primero
+SELECT 'TR-' || EXTRACT(YEAR FROM t.created_at AT TIME ZONE 'America/Lima')::int || '-' || lpad(t.id::text, 6, '0') AS traslado,
+       o.name AS origen, d.name AS destino, t.created_at, SUM(i.quantity_sent) AS unidades
+FROM warehouse_transfers t
+JOIN warehouses o ON o.id = t.origin_id
+JOIN warehouses d ON d.id = t.destination_id
+JOIN warehouse_transfer_items i ON i.transfer_id = t.id
+WHERE t.status = 'IN_TRANSIT'
+GROUP BY t.id, o.name, d.name ORDER BY t.created_at;
+
+-- B. Diferencias sin conciliar
+SELECT 'TR-' || EXTRACT(YEAR FROM t.created_at AT TIME ZONE 'America/Lima')::int || '-' || lpad(t.id::text, 6, '0') AS traslado,
+       o.name AS origen, d.name AS destino, t.reception_date,
+       SUM(i.quantity_sent - i.quantity_received) AS unidades_faltantes
+FROM warehouse_transfers t
+JOIN warehouses o ON o.id = t.origin_id
+JOIN warehouses d ON d.id = t.destination_id
+JOIN warehouse_transfer_items i ON i.transfer_id = t.id
+WHERE t.status = 'RECEIVED_WITH_DIFFERENCE' AND t.resolution = ''
+GROUP BY t.id, o.name, d.name ORDER BY t.reception_date;
+```
+
+Un traslado que lleva días en A o B hay que cerrarlo en la aplicación (recibir, anular o conciliar), nunca editando la base. Para conciliar hace falta un Jefe o Supervisor Logístico que no haya enviado ni recibido el traslado: comprueba que haya al menos dos personas activas con esos roles.
+
+#### 3. Stock del almacén de obra histórico
+
+Con los traslados, Logística puede repartir el stock del almacén histórico (`SITE`) entre **varias** obras: en «Traslados» › «Enviar», con el almacén histórico como origen, un traslado por obra, y cada obra confirma su recepción. Deja guía y registro de quién envió y recibió. Es la alternativa a `assign_legacy_site_warehouse` (paso 3 de la etapa 2), que pasa todo a un solo proyecto y se niega mientras el histórico tenga traslados en tránsito o por conciliar.
+
+#### 4. Rollback
+
+> Para los traslados ligados a requerimientos, cerrarlos antes del rollback **no es opcional**: ver [etapa 6, «Volver atrás»](#4-volver-atrás).
+
+**Solo de imagen** (imagen anterior). **Nunca reviertas a `0016` (`migrate warehouse 0016`) si ya se crearon traslados:** se borran sus tablas y el material en tránsito queda descontado del origen sin registro de a dónde iba.
+
+Con la imagen anterior, los traslados no se ven ni se pueden recibir o anular hasta volver a desplegar la versión nueva; el stock ya movido se conserva. Antes del rollback, si se puede, cierra los traslados en tránsito (consulta A). La versión anterior tampoco impide desactivar un almacén con traslados en tránsito: no desactives almacenes mientras tanto.
+
+### Multi-almacén, etapa 6: despachos de requerimientos al almacén de obra (SYSPCC-048)
+
+Aplica a la primera release que lleve SYSPCC-048 a `main`. Si la release incluye etapas anteriores, haz sus pasos (arriba). No hay variables de entorno ni dependencias nuevas.
+
+#### 1. Durante: predeploy
+
+El job `migrate` aplica `warehouse.0018`, que solo añade la columna `warehouses.receives_request_deliveries` con valor por defecto `false` **en la base**: la versión anterior sigue funcionando y puede crear almacenes mientras se cambian los contenedores. **No enciendas el interruptor hasta que el despliegue esté en `ACTIVE`** y los usuarios del almacén hayan recargado la página (F5). Desplegar no cambia ningún requerimiento: la función nace apagada.
+
+#### 2. Después: activar obra por obra
+
+Encenderlo es una decisión de operación, no parte del despliegue. Empieza por **una** obra y suma las siguientes cuando la primera reciba sin atrasos. Antes de encender en una obra:
+
+1. Su almacén de obra está creado y activo (`/almacen/almacenes`).
+2. Hay al menos un almacenero de obra con ese proyecto asignado en `/sistema`, y sabe recibir en «Traslados» › «Por recibir»: contar lo que llegó, escribir la nota si llegó menos y descargar la guía.
+3. Hay al menos dos personas activas con rol Jefe o Supervisor Logístico: quien registró la entrega o recibió el traslado no puede conciliar la diferencia.
+4. El Almacén Central sabe que una entrega ya recibida en obra no se puede anular.
+5. Logística sabe cómo se envía una reposición tras un reclamo al proveedor: si la obra ya recibió la entrega original, la reposición no sale contra el mismo requerimiento (su saldo por entregar es cero y la entrega original ya no se anula); se envía a la obra con un traslado normal desde «Traslados» › «Enviar», anotando el número del requerimiento en la nota.
+
+Luego, el Jefe Logístico activa «Recibir aquí los despachos de requerimientos» en el almacén de esa obra. Solo afecta a las entregas siguientes de requerimientos de Operaciones.
+
+#### 3. Los primeros días: qué revisar
+
+Con la sesión `psql` de solo lectura del paso 1 de la etapa 1 (incluye abrir y retirar el acceso al cluster):
+
+```sql
+-- Traslados de requerimientos sin cerrar: en tránsito o con diferencia por conciliar
+SELECT 'TR-' || EXTRACT(YEAR FROM t.created_at AT TIME ZONE 'America/Lima')::int || '-' || lpad(t.id::text, 6, '0') AS traslado,
+       r.rq_number, r.status AS estado_rq, d.name AS almacen_obra, t.status AS estado_traslado,
+       t.created_at AS enviado, t.reception_date AS recibido,
+       SUM(i.quantity_sent) AS enviadas,
+       SUM(i.quantity_sent - i.quantity_received) AS faltantes
+FROM warehouse_transfers t
+JOIN requests r ON r.id = t.request_id
+JOIN warehouses d ON d.id = t.destination_id
+JOIN warehouse_transfer_items i ON i.transfer_id = t.id
+WHERE t.status = 'IN_TRANSIT'
+   OR (t.status = 'RECEIVED_WITH_DIFFERENCE' AND t.resolution = '')
+GROUP BY t.id, r.rq_number, r.status, d.name
+ORDER BY t.created_at;
+```
+
+- **En tránsito con varios días de antigüedad:** la obra no está recibiendo. El flujo del requerimiento puede avanzar hasta cerrarse sin esa recepción y el material no figura en ningún almacén. Hay que recibirlo en la aplicación; si el requerimiento ya no admite anular entregas y el material no llegó, se recibe indicando cero y se concilia.
+- **Con diferencia:** Logística la concilia. «Devolver al origen» descuenta el faltante de lo entregado y deja que vuelva a entregarse **solo si el requerimiento sigue en stock o con calidad aprobada**; en otro estado (por ejemplo, ya despachado a obra) el stock vuelve al Central pero el requerimiento lo sigue contando como entregado. «Dar de baja» no cambia lo entregado. Si hay que reponer material de un requerimiento que ya no lo admite, se envía con un traslado normal.
+
+Nunca se corrige editando la base.
+
+#### 4. Volver atrás
+
+- **Apagar la función:** el Jefe Logístico desactiva el interruptor del almacén. Las entregas siguientes vuelven a ser consumo directo; los traslados ya creados no cambian y se reciben, o se anulan anulando su entrega mientras el requerimiento lo permita. Es lo que conviene ante un problema de operación: no requiere redesplegar.
+- **Volver a la imagen anterior:** antes, cumple la condición obligatoria de abajo. No reviertas la migración: la imagen anterior ignora la columna.
+
+> **Condición obligatoria antes de volver a una imagen anterior**
+>
+> 1. Apaga el interruptor «Recibir aquí los despachos de requerimientos» en **todos** los almacenes de obra.
+> 2. Cierra los traslados ligados a requerimientos: cada uno recibido (con su diferencia conciliada, si la hay) o con su entrega anulada.
+> 3. Comprueba que la consulta de «3. Los primeros días: qué revisar» (arriba) quede vacía. Si no lo está, no hagas el rollback.
+>
+> **Si no se hace:** en el ensayo, con la versión anterior se anuló una entrega cuyo traslado seguía en tránsito; al volver a la versión nueva se recibió el traslado y el material quedó duplicado (en el Central y en la obra).
+
+La versión anterior no conoce el vínculo entre traslado y requerimiento. Por eso, además, anular el traslado dejaría el requerimiento como entregado, y en el Master de RQ una entrega reducida por una conciliación se vería como anulada.
+
+**Si ya se anuló con la versión anterior una entrega con su traslado en tránsito** (salida deducida, **no probada**): no registres ese traslado como recibido con cantidades. Recíbelo indicando cero y concilia el faltante con «Dar de baja», no con «Devolver al origen». Si el traslado ya se recibió con cantidades, esta salida no sirve y el ensayo no probó ninguna otra: no edites la base y escala el caso.
 
 ---
 

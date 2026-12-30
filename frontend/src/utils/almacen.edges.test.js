@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  availableStock, checkLocationCode, compact, countErrors, floorLabel, foldText, formatISODate, formatQty,
+  scopeStock, checkLocationCode, compact, countErrors, floorLabel, foldText, formatISODate, formatQty,
   hasAnyRole, isIntegerUnit, locationInfo, splitLocation, stockStatus, validateMovementDate, validateQuantity,
 } from './almacen';
 import { filenameFromDisposition, sanitizeFilename } from './download';
@@ -39,26 +39,10 @@ describe('formatQty — valores que no son número', () => {
   });
 });
 
-describe('availableStock — formas del ítem', () => {
-  it('sin ítem es 0', () => expect(availableStock(null, 'CENTRAL')).toBe(0));
-  it('sin detalle de stocks usa el total', () => {
-    expect(availableStock({ total_stock: '7' }, 'CENTRAL')).toBe(7);
-    expect(availableStock({}, 'CENTRAL')).toBe(0);
-  });
-  it('ignora el stock de proyecto o de departamento y el de otros almacenes', () => {
-    const item = {
-      stocks: [
-        { warehouse_type: 'CENTRAL', project_id: null, department_id: null, quantity: '5' },
-        { warehouse_type: 'CENTRAL', project_id: 3, department_id: null, quantity: '9' },
-        { warehouse_type: 'CENTRAL', project_id: null, department_id: 2, quantity: '4' },
-        { warehouse_type: 'SITE', project_id: null, department_id: null, quantity: '8' },
-        { warehouse_type: 'CENTRAL', project_id: null, department_id: null },
-      ],
-    };
-    expect(availableStock(item, 'CENTRAL')).toBe(5);
-    expect(availableStock(item, 'SITE')).toBe(8);
-    expect(availableStock(item, 'OFFICE')).toBe(0);
-  });
+describe('scopeStock — formas del ítem', () => {
+  it.each([[null, 0], [undefined, 0], [{}, 0], [{ total_stock: '7' }, 0], [{ scope_stock: '7.500' }, 7.5], [{ scope_stock: '0' }, 0]])(
+    '%o -> %s', (item, expected) => expect(scopeStock(item)).toBe(expected),
+  );
 });
 
 describe('stockStatus — bordes', () => {

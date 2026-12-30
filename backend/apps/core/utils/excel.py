@@ -7,6 +7,8 @@ live in one place instead of being re-implemented per view.
 """
 import logging
 
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+
 logger = logging.getLogger(__name__)
 
 # Prefixes that Excel/LibreOffice/Google Sheets interpret as the start of a
@@ -28,6 +30,7 @@ MAX_EXPORT_ROWS = 10000
 
 def sanitize_excel_value(value):
     """
+    Drop the control characters openpyxl refuses (one in a note would break the whole export) and
     Prefix a string value with a leading apostrophe if it starts with a
     character Excel/Sheets would interpret as a formula trigger.
 
@@ -35,7 +38,10 @@ def sanitize_excel_value(value):
     this; numbers/dates/decimals are never attacker-controlled formula
     payloads. Safe to call on every cell value unconditionally.
     """
-    if isinstance(value, str) and value.startswith(_FORMULA_PREFIXES):
+    if not isinstance(value, str):
+        return value
+    value = ILLEGAL_CHARACTERS_RE.sub('', value)
+    if value.startswith(_FORMULA_PREFIXES):
         return "'" + value
     return value
 

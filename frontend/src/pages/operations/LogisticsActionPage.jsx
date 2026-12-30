@@ -33,6 +33,8 @@ import ApprovalChain from '../../components/requests/ApprovalChain';
 import CoverageBadge from '../../components/requests/CoverageBadge';
 import StockCheckPanel from '../../components/requests/StockCheckPanel';
 import ConfirmModal from '../../components/ui/ConfirmModal';
+import { DispatchTransferNotice } from '../../components/almacen/transfers/DeliveryTransfer';
+import { destinationChange, expectedDestinationMode, deliveryDestinationName, dispatchByTransferText } from '../../utils/transfers';
 import NotesField from '../../components/ui/NotesField';
 import { useToast } from '../../context/useToast';
 import { formatQty } from '../../utils/quantity';
@@ -194,7 +196,7 @@ function LogisticsProgressBar({ currentStatus }) {
 // Items table — stock check variant
 // ─────────────────────────────────────────────────────────────────────────────
 
-function ItemsTable({ items, showStock, availability }) {
+function ItemsTable({ items, showStock, availability, administrative = false }) {
   const loading = availability?.status === 'loading';
 
   return (
@@ -206,6 +208,11 @@ function ItemsTable({ items, showStock, availability }) {
         {showStock && (
           <p className="text-xs text-gray-500 mt-0.5">
             Disponibilidad del almacén central, descontando lo comprometido con otros requerimientos.
+          </p>
+        )}
+        {showStock && (
+          <p id="site-stock-help" className="text-xs text-gray-500 mt-0.5">
+            «Stock en el almacén de obra» es solo informativo: no cambia la decisión de stock.
           </p>
         )}
       </div>
@@ -224,6 +231,9 @@ function ItemsTable({ items, showStock, availability }) {
                   </th>
                   <th scope="col" className="py-2.5 px-4 text-right text-xs font-semibold text-gray-500">
                     Disponible neto
+                  </th>
+                  <th scope="col" aria-describedby="site-stock-help" className="py-2.5 px-4 text-right text-xs font-semibold text-gray-500">
+                    Stock en el almacén de obra
                   </th>
                   <th scope="col" className="py-2.5 px-4 text-center text-xs font-semibold text-gray-500">
                     Cobertura
@@ -285,6 +295,18 @@ function ItemsTable({ items, showStock, availability }) {
                           <span className="ml-1 font-mono text-xs text-gray-500">{stockUnitOf(row)}</span>
                         )}
                       </td>
+                      <td className="py-3 px-4 text-right text-sm font-semibold text-gray-600">
+                        {administrative
+                          ? 'No aplica'
+                          : row?.project_warehouse_stock != null
+                          ? formatQty(row.project_warehouse_stock)
+                          : !row && loading
+                            ? <><span aria-hidden="true">…</span><span className="sr-only">Cargando</span></>
+                            : <><span aria-hidden="true">—</span><span className="sr-only">Sin dato</span></>}
+                        {row?.project_warehouse_stock != null && isUnitMismatch(row) && stockUnitOf(row) && (
+                          <span className="ml-1 font-mono text-xs font-normal text-gray-500">{stockUnitOf(row)}</span>
+                        )}
+                      </td>
                       <td className="py-3 px-4 text-center">
                         <CoverageBadge coverage={row?.coverage ?? null} linkStatus={linkKind} loading={loading} />
                       </td>
@@ -308,7 +330,7 @@ function ItemsTable({ items, showStock, availability }) {
             {items.length === 0 && (
               <tr>
                 <td
-                  colSpan={showStock ? 8 : 5}
+                  colSpan={showStock ? 9 : 5}
                   className="py-8 text-center text-gray-500 italic text-sm"
                 >
                   Sin ítems registrados.
@@ -1355,7 +1377,10 @@ export default function LogisticsActionPage() {
       setTimeout(() => navigate('/rq/logistics'), 250);
     } catch (err) {
       console.error('Error performing action:', err);
+      const changed = destinationChange(err);
+      if (changed) setReq((prev) => ({ ...prev, delivery_destination: changed.destination }));
       const detail =
+        changed?.message ??
         err?.response?.data?.detail ??
         err?.response?.data ??
         'Error al procesar la acción.';
@@ -1816,7 +1841,7 @@ export default function LogisticsActionPage() {
             onNotes={setNotes}
             onConforme={() => requestConfirm({
               title:        'Confirmar Conformidad',
-              message:      '¿Confirma que los materiales recibidos son conformes con la Orden de Compra? Se procederá a la entrega al Almacén de Obra.',
+              message:      '¿Confirma que los materiales recibidos son conformes con la Orden de Compra? Se procederá a la entrega al almacén de obra.',
               confirmText:  'Sí, Todo Conforme',
               confirmColor: 'bg-green-600 hover:bg-green-700',
               icon:         CheckCircle2,
@@ -1846,10 +1871,12 @@ export default function LogisticsActionPage() {
               <div>
                 <p className="text-sm font-semibold text-green-800 dark:text-green-300">Paso 16 — Entrega a Obra</p>
                 <p className="text-xs text-green-700 mt-0.5 leading-relaxed dark:text-green-300">
-                  Los materiales fueron verificados y están conformes. Despache al Almacén de Obra.
+                  Los materiales fueron verificados y están conformes. Despache al almacén de obra.
                 </p>
               </div>
             </div>
+
+            <DispatchTransferNotice name={deliveryDestinationName(req)} />
 
             <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6 space-y-3">
               <label className="block text-sm font-semibold text-gray-700">Observaciones de Despacho</label>
@@ -1867,20 +1894,22 @@ export default function LogisticsActionPage() {
                 type="button"
                 onClick={() => requestConfirm({
                   title:        'Confirmar Despacho a Obra',
-                  message:      '¿Confirma el despacho de los materiales al Almacén de Obra? El control pasará al equipo de almacén.',
+                  message:      deliveryDestinationName(req)
+                    ? `¿Confirma el despacho de los materiales al almacén de obra? ${dispatchByTransferText(deliveryDestinationName(req))}`
+                    : '¿Confirma el despacho de los materiales al almacén de obra? El control pasará al equipo de almacén.',
                   confirmText:  'Sí, Despachar a Obra',
                   confirmColor: 'bg-blue-600 hover:bg-blue-700',
                   icon:         Truck,
                   onConfirm:    () => doAction(
-                    { action: 'DISPATCHED', comments: notes.trim() || 'Materiales despachados a Almacén de Obra.' },
-                    'Despacho registrado. Almacén de Obra tomará control de los materiales.'
+                    { action: 'DISPATCHED', comments: notes.trim() || 'Materiales despachados a Almacén de Obra.', ...expectedDestinationMode(req) },
+                    'Despacho registrado. El almacén de obra tomará control de los materiales.'
                   ),
                 })}
                 disabled={submitting}
                 className="w-full inline-flex items-center justify-center gap-2 px-4 py-3.5 bg-blue-600 text-white text-base font-bold rounded-xl hover:bg-blue-700 hover:shadow-lg transition-all duration-200 disabled:opacity-50 shadow-md"
               >
                 <Truck size={20} />
-                {submitting ? 'Guardando...' : 'Despachar a Almacén de Obra'}
+                {submitting ? 'Guardando...' : 'Despachar al almacén de obra'}
               </button>
             </div>
           </div>
@@ -2243,7 +2272,7 @@ export default function LogisticsActionPage() {
           </div>
 
           {/* Items table */}
-          <ItemsTable items={items} showStock={showStock} availability={availability} />
+          <ItemsTable items={items} showStock={showStock} availability={availability} administrative={req.flow === 'ADMINISTRATIVE'} />
 
         </div>
 

@@ -5,11 +5,15 @@ import {
 } from 'lucide-react';
 import { getKardex, getCategories } from '../../api/almacen';
 import { useAuth } from '../../context/useAuth';
-import { MOVEMENT_CONFIG, WAREHOUSE_LABELS_FULL, ITEM_TYPE_LABELS } from '../../data/almacenConstants';
-import { ASSIGN_LOCATION_ROLES } from '../../data/almacenRoles';
-import { formatISODate, formatQty, hasAnyRole } from '../../utils/almacen';
+import { useActiveWarehouse, useWarehouseErrors } from '../../context/useActiveWarehouse';
+import { ScopeNote } from '../../components/almacen/scope';
+import { MOVEMENT_CONFIG, ITEM_TYPE_LABELS } from '../../data/almacenConstants';
+import { ASSIGN_LOCATION_ROLES, LOCATION_CENTRAL_TEXT } from '../../data/almacenRoles';
+import { formatISODate, formatQty, hasAnyRole, warehouseName } from '../../utils/almacen';
 import ItemFormModal from '../../components/almacen/ItemFormModal';
-import { LocationChip, VoucherCell } from '../../components/almacen/chips';
+import MovementTransferNote from '../../components/almacen/transfers/MovementTransferNote';
+import { movementTransfer } from '../../utils/transfers';
+import { LocationChip, SiteLocationChip, VoucherCell } from '../../components/almacen/chips';
 import {
   Banner, Card, Chip, EmptyBlock, ErrorBlock, LoadingBlock,
 } from '../../components/almacen/ui';
@@ -50,7 +54,9 @@ function MovementDate({ movement }) {
 export default function KardexPage() {
   const { id } = useParams();
   const { userRoles } = useAuth();
-  const canAssign = hasAnyRole(userRoles, ASSIGN_LOCATION_ROLES);
+  const { activeId, isCentral, isAll, canManageCatalog } = useActiveWarehouse();
+  const { check } = useWarehouseErrors();
+  const canAssign = isCentral && hasAnyRole(userRoles, ASSIGN_LOCATION_ROLES);
   const [state, setState] = useState({ status: 'loading', data: null });
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
@@ -69,12 +75,13 @@ export default function KardexPage() {
       const params = {};
       if (dateFrom) params.date_from = dateFrom;
       if (dateTo) params.date_to = dateTo;
-      const res = await getKardex(id, params);
+      const res = await getKardex(id, params, activeId);
       if (mine === seq.current) setState({ status: 'ready', data: res.data });
-    } catch {
+    } catch (err) {
+      check(err);
       if (mine === seq.current) setState({ status: 'error', data: null });
     }
-  }, [id, dateFrom, dateTo, rangeError]);
+  }, [id, dateFrom, dateTo, rangeError, activeId, check]);
 
   useEffect(() => {
     const timer = setTimeout(load, 0);
@@ -128,8 +135,9 @@ export default function KardexPage() {
                 <Chip tone="emerald">{item.category || ITEM_TYPE_LABELS[item.item_type] || 'Sin categoría'}</Chip>
                 <Chip>{unit || 'Sin unidad'}</Chip>
                 {item.size && <Chip>Talla {item.size}</Chip>}
-                <LocationChip item={item} />
+                {isCentral || isAll ? <LocationChip item={item} /> : <SiteLocationChip location={item.scope_location} />}
               </div>
+              <div className="mt-3"><ScopeNote /></div>
             </div>
             <div className="flex flex-wrap gap-2">
               <Link to={`/almacen/entrada?item=${item.id}`} className={btnSecondary}>
@@ -138,9 +146,11 @@ export default function KardexPage() {
               <Link to={`/almacen/salida?item=${item.id}`} className={btnSecondary}>
                 <ArrowUpFromLine size={15} aria-hidden="true" /> Registrar entrega
               </Link>
-              <button type="button" onClick={() => setEditing(true)} className={btnPrimary}>
-                <Pencil size={15} aria-hidden="true" /> Editar ítem
-              </button>
+              {canManageCatalog && (
+                <button type="button" onClick={() => setEditing(true)} className={btnPrimary}>
+                  <Pencil size={15} aria-hidden="true" /> Editar ítem
+                </button>
+              )}
             </div>
           </div>
 
@@ -151,7 +161,7 @@ export default function KardexPage() {
             <Detail label="Marca">{item.brand}</Detail>
             <Detail label="Modelo">{item.model_name}</Detail>
             <Detail label="Proyecto">{item.project_name || item.project_code}</Detail>
-            <Detail label="Stock mínimo">{Number(item.min_stock) > 0 ? formatQty(item.min_stock) : ''}</Detail>
+            <Detail label="Stock mínimo">{isCentral && Number(item.min_stock) > 0 ? formatQty(item.min_stock) : ''}</Detail>
             <div className="col-span-2 sm:col-span-3 lg:col-span-5">
               <Detail label="Observación">{item.observation}</Detail>
             </div>
@@ -173,9 +183,10 @@ export default function KardexPage() {
               {item.stocks.map((s) => (
                 <li key={s.id} className="flex items-center gap-1.5 text-sm text-gray-700">
                   <Warehouse size={13} className="text-gray-400" aria-hidden="true" />
-                  {WAREHOUSE_LABELS_FULL[s.warehouse_type] ?? s.warehouse_type}
-                  {s.project_code ? ` — ${s.project_code}` : ''}:
+                  {s.warehouse?.name ?? 'Almacén'}
+                  :{' '}
                   <strong className="tabular-nums">{formatQty(s.quantity)}</strong>
+                  {s.site_location && <span className="text-xs text-gray-500 break-all">(ubicación: {s.site_location})</span>}
                 </li>
               ))}
             </ul>
@@ -231,6 +242,7 @@ export default function KardexPage() {
                       <th scope="col" className={thCls}>Fecha</th>
                       <th scope="col" className={thCls}>N° mov.</th>
                       <th scope="col" className={thCls}>Tipo</th>
+                      {isAll && <th scope="col" className={thCls}>Almacén</th>}
                       <th scope="col" className={`${thCls} text-right`}>Cantidad</th>
                       <th scope="col" className={`${thCls} text-right`}>Saldo</th>
                       <th scope="col" className={thCls}>N° de vale / guía</th>
@@ -243,6 +255,7 @@ export default function KardexPage() {
                     {movements.map((mov) => {
                       const cfg = MOVEMENT_CONFIG[mov.movement_type] ?? MOVEMENT_CONFIG.ENTRY;
                       const Icon = cfg.icon;
+                      const transfer = movementTransfer(mov);
                       const origin = mov.movement_type === 'EXIT'
                         ? (mov.destination_personal_name || mov.destination_detail)
                         : (mov.supplier_name || mov.internal_transfer);
@@ -260,9 +273,11 @@ export default function KardexPage() {
                           <td className="px-4 py-3 font-mono text-xs text-gray-500 whitespace-nowrap">{mov.movement_number}</td>
                           <td className="px-4 py-3">
                             <span className={`inline-flex items-center gap-1.5 text-xs font-semibold ${cfg.text}`}>
-                              <Icon size={13} className={cfg.iconColor} aria-hidden="true" /> {cfg.label}
+                              <Icon size={13} className={cfg.iconColor} aria-hidden="true" /> {transfer?.label ?? cfg.label}
                             </span>
+                            {transfer && <MovementTransferNote transfer={transfer} />}
                           </td>
+                          {isAll && <td className="px-4 py-3 text-xs text-gray-600 whitespace-nowrap">{warehouseName(mov) || '—'}</td>}
                           <td className={`px-4 py-3 text-right font-bold tabular-nums ${mov.delta < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'}`}>
                             {mov.delta > 0 ? '+' : mov.delta < 0 ? '−' : ''}{formatQty(Math.abs(mov.delta ?? mov.quantity))}
                           </td>
@@ -301,6 +316,7 @@ export default function KardexPage() {
           item={item}
           categories={categories}
           canAssignLocation={canAssign}
+          {...(!isCentral && { permissionText: LOCATION_CENTRAL_TEXT })}
           onClose={() => setEditing(false)}
           onSaved={() => { setEditing(false); setReloadKey((k) => k + 1); }}
         />

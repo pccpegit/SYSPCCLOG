@@ -1077,6 +1077,7 @@ class WorkflowEngine:
         """
         from apps.warehouse.services.movements import register_entry_batch
         from apps.warehouse.services.rq_fulfillment import record_unlinked_lines
+        from apps.warehouse.services.scope import get_central_warehouse
         from apps.warehouse.models import WarehouseReceipt, WarehouseReceiptItem
 
         try:
@@ -1096,7 +1097,7 @@ class WorkflowEngine:
                 # 1. Create inventory movements batch
                 group = register_entry_batch(
                     items_data=items_data,
-                    warehouse='CENTRAL',
+                    warehouse=get_central_warehouse(),
                     project_id=None,
                     source_type='PURCHASE',
                     supplier_name=f'RQ {self.request.rq_number}',

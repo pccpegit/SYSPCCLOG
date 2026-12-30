@@ -19,11 +19,16 @@ services do, and the final quantity of each item is checked to be >= 0.
 """
 from collections import defaultdict
 from decimal import Decimal
+from functools import cached_property
 
 from django.db import transaction
+from django.db.models import Sum
 from django.utils import timezone
 
 from apps.warehouse.models import Inventory, InventoryMovement, InventoryStock, MovementGroup
+from apps.warehouse.services.scope import (
+    central_pool_q, legacy_stock_key, lock_stock_rows, resolve_legacy_warehouse,
+)
 from apps.warehouse.services import movements as movements_svc
 from apps.warehouse.services.imports.planner import ACTION_CREATE, ACTION_SKIP, ACTION_UPDATE
 
@@ -110,6 +115,10 @@ class _Writer:
         self.entry_numbers = _Numbering('ENTRY')
         self.exit_numbers = _Numbering('EXIT')
 
+    @cached_property
+    def warehouse_obj(self):
+        return resolve_legacy_warehouse(self.plan.warehouse)
+
     def _header(self, group) -> dict:
         return {
             'movement_date': group.date,
@@ -123,6 +132,7 @@ class _Writer:
         warehouse = self.plan.warehouse
         self.groups.append(MovementGroup(
             group_number=number, movement_type=movement_type, warehouse=warehouse, project_id=None,
+            warehouse_obj=self.warehouse_obj,
             registered_by=self.user, **header, **group_kwargs,
         ))
         for index, ln in enumerate(lines, start=1):
@@ -130,6 +140,7 @@ class _Writer:
             self.movements.append((number, InventoryMovement(
                 movement_number=f'{number}-{index:02d}', movement_type=movement_type,
                 inventory_id=inventory_id, quantity=ln.quantity, warehouse=warehouse, project_id=None,
+                warehouse_obj=self.warehouse_obj,
                 notes=ln.notes or '', tag=ln.tag or '', source_key=ln.source_key or None,
                 import_batch_id=self.import_obj.pk, registered_by=self.user,
                 **header, **line_kwargs,
@@ -192,16 +203,10 @@ class _Writer:
 
     def apply_stock(self):
         """Lock the stock rows in ``inventory_id`` order and apply the net change of each item."""
-        warehouse = self.plan.warehouse
         touched = sorted(self.delta)
         locked: dict[int, InventoryStock] = {}
         for chunk in _chunks(touched):
-            rows = (
-                InventoryStock.objects.select_for_update()
-                .filter(inventory_id__in=chunk, warehouse_type=warehouse, project__isnull=True, department__isnull=True)
-                .order_by('inventory_id')
-            )
-            locked.update({row.inventory_id: row for row in rows})
+            locked.update(lock_stock_rows(self.warehouse_obj, chunk))
 
         now = timezone.now()
         to_create, to_update = [], []
@@ -214,8 +219,8 @@ class _Writer:
                 raise ValueError('El stock de al menos un ítem quedaría negativo.')
             if row is None:
                 to_create.append(InventoryStock(
-                    inventory_id=inventory_id, warehouse_type=warehouse, project=None, department=None,
-                    quantity=new_quantity,
+                    inventory_id=inventory_id, warehouse=self.warehouse_obj,
+                    quantity=new_quantity, **legacy_stock_key(self.warehouse_obj),
                 ))
             elif change != 0:
                 row.quantity = new_quantity
@@ -282,10 +287,9 @@ def _verify_stock(plan, ids) -> tuple[Decimal, bool | None]:
     by_item: dict[int, Decimal] = {}
     for chunk in _chunks(sorted(ids.values())):
         by_item.update(dict(
-            InventoryStock.objects.filter(
-                inventory_id__in=chunk, warehouse_type=plan.warehouse,
-                project__isnull=True, department__isnull=True,
-            ).values_list('inventory_id', 'quantity')
+            InventoryStock.objects.filter(central_pool_q(), inventory_id__in=chunk)
+            .values('inventory_id').annotate(total=Sum('quantity')).order_by()
+            .values_list('inventory_id', 'total')
         ))
     if any(qty < 0 for qty in by_item.values()):
         raise ValueError('El stock de al menos un ítem quedaría negativo.')

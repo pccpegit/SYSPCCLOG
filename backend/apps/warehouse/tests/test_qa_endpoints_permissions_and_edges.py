@@ -16,6 +16,7 @@ import pytest
 from django.utils import timezone
 
 from apps.core.enums import RoleChoices
+from apps.core.models import UserRole
 from apps.warehouse.models import Inventory, InventoryMovement, InventoryStock, MovementGroup
 
 from .conftest import make_user
@@ -67,7 +68,7 @@ def _batch_exit(item, personal):
 
 
 def _epp(item, personal):
-    return {'warehouse': 'SITE', 'voucher_number': 'V-' + str(timezone.now().timestamp()),
+    return {'warehouse': 'CENTRAL', 'voucher_number': 'V-' + str(timezone.now().timestamp()),
             'movement_date': timezone.localdate().isoformat(), 'recipient': {'name': 'Persona Prueba'},
             'items': [{'inventory': item.pk, 'quantity': 1}]}
 
@@ -80,8 +81,8 @@ def _create_item(item, personal):
     return {'product_code': 'EPP000555', 'description': 'NUEVO', 'unit': 'EA'}
 
 
-# SYSPCC-025 (seguridad, ronda 1): el alcance es el mismo en todos los endpoints de movimiento. Los cuerpos
-# de arriba operan el almacén CENTRAL: SITE_WAREHOUSE solo opera el almacén de obra, y entregar a un
+# SYSPCC-025 (seguridad, ronda 1) y SYSPCC-045: el alcance es el mismo en todos los endpoints de movimiento.
+# Los cuerpos de arriba operan el almacén CENTRAL: SITE_WAREHOUSE solo opera los de sus proyectos, y entregar a un
 # trabajador (`_exit` / `_batch_exit` con destino EMPLOYEE) es trabajo de mostrador del Almacén Central.
 # La tabla completa (almacén x destino x rol) vive en `test_movement_scope.py`.
 CENTRAL_SCOPE_ROLES = WAREHOUSE_ROLES - {RoleChoices.SITE_WAREHOUSE}
@@ -92,7 +93,7 @@ WRITE_ENDPOINTS = [
     ('movements/exit/', _exit, WORKER_DELIVERY_ROLES),
     ('movements/batch-entry/', _batch_entry, CENTRAL_SCOPE_ROLES),
     ('movements/batch-exit/', _batch_exit, WORKER_DELIVERY_ROLES),
-    ('movements/epp-delivery/', _epp, {RoleChoices.CENTRAL_WAREHOUSE, RoleChoices.SITE_WAREHOUSE}),
+    ('movements/epp-delivery/', _epp, {RoleChoices.CENTRAL_WAREHOUSE}),
     ('movements/link-personal/', _link, {RoleChoices.CENTRAL_WAREHOUSE, RoleChoices.LOGISTICS_CHIEF}),
     ('inventory/', _create_item, WAREHOUSE_ROLES),
 ]
@@ -334,12 +335,18 @@ class TestEppDeliveryEdges:
         {'recipient': {}}, {'recipient': {'name': '   '}}, {'recipient': {'name': 'N' * 201}},
         {'recipient': {'name': 'A', 'internal': 'B'}}, {'recipient': 'Juan'}, {'items': []},
         {'items': [{'inventory': 999999, 'quantity': 1}]}, {'items': [{'quantity': 1}]},
-        {'warehouse': 'MARTE'}, {'internal_transfer': 'T' * 101},
+        {'internal_transfer': 'T' * 101},
     ])
     def test_invalid_deliveries_are_a_400_and_change_nothing(self, client, item, over):
         before = snapshot_database()
         response = client.post(EPP, epp_body(item, **over), format='json')
         assert response.status_code == 400, (over, response.status_code)
+        assert snapshot_database() == before
+
+    def test_an_unknown_warehouse_is_a_404_and_changes_nothing(self, client, item):
+        before = snapshot_database()
+        response = client.post(EPP, epp_body(item, warehouse='MARTE'), format='json')
+        assert (response.status_code, response.json()['code']) == (404, 'WAREHOUSE_NOT_FOUND')
         assert snapshot_database() == before
 
     def test_yesterday_and_today_are_accepted_tomorrow_is_not(self, client, item):
@@ -359,7 +366,10 @@ class TestEppDeliveryEdges:
         assert forced.status_code == 201
         assert MovementGroup.objects.filter(voucher_number='7778').count() == 2
 
-    def test_vales_of_another_warehouse_are_not_duplicates(self, client, item):
+    def test_vales_of_another_warehouse_are_not_duplicates(self, client, item, central_warehouse, make_stores, project):
+        make_stores(project)
+        UserRole.objects.create(user=central_warehouse, role=RoleChoices.SITE_WAREHOUSE, project=project)
+        InventoryStock.objects.create(inventory=item, warehouse_type='SITE', project=project, quantity=5)
         assert client.post(EPP, epp_body(item, voucher_number='7779'), format='json').status_code == 201
         other = client.post(EPP, epp_body(item, voucher_number='7779', warehouse='SITE'), format='json')
         assert other.status_code == 201

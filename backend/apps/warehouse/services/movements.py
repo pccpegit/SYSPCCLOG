@@ -21,9 +21,30 @@ from django.db.models.functions import Length
 from django.utils import timezone
 
 from apps.core.models import User
-from apps.warehouse.models import Inventory, InventoryStock, InventoryMovement, MovementGroup
+from apps.core.enums import (
+    MovementDestinationChoices,
+    WarehouseKindChoices,
+    WarehouseOriginChoices,
+)
+from apps.warehouse.models import Inventory, InventoryStock, InventoryMovement, MovementGroup, Warehouse
 from apps.warehouse.models.inventory import MAX_STOCK_QUANTITY
 from apps.warehouse.services.guides import next_guide_number
+from apps.warehouse.services.site_locations import require_site_warehouse
+from apps.warehouse.services.access import (
+    FloorTransferCentralOnly,
+    UseTransferEndpoint,
+    WarehouseInactive,
+    WarehouseNotFound,
+    ensure_can_operate,
+)
+from apps.warehouse.services.scope import (
+    document_rows_q,
+    find_legacy_warehouse,
+    get_central_warehouse,
+    get_or_create_stock,
+    legacy_stock_key,
+    lock_warehouse_shared,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -118,22 +139,41 @@ def _generate_group_number(movement_type: str) -> str:
     return f'{pattern}{seq:04d}'
 
 
-def _get_or_create_stock(inventory, warehouse: str, project_id=None) -> InventoryStock:
-    """Return (or create) the InventoryStock row for the given scope."""
-    from apps.core.models import Project as ProjectModel
+def _get_or_create_stock(inventory, warehouse_obj, project_id=None) -> InventoryStock:
+    """Return (or create) the InventoryStock row of the item in that warehouse (SYSPCC-043)."""
+    return get_or_create_stock(inventory, warehouse_obj, project_id)[0]
 
-    project = None
-    if project_id:
-        project = ProjectModel.objects.filter(pk=project_id).first()
 
-    stock, _ = InventoryStock.objects.get_or_create(
-        inventory=inventory,
-        warehouse_type=warehouse,
-        project=project,
-        department=None,
-        defaults={'quantity': Decimal('0')},
-    )
-    return stock
+def as_warehouse(warehouse, project_id=None) -> Warehouse:
+    """
+    The ``Warehouse`` of a service call. The API always passes a resolved instance; a legacy code
+    (``'CENTRAL'``, ``'SITE'``...) is accepted from internal callers and only finds warehouses that
+    already exist: a ``project`` never creates one (SYSPCC-045).
+    """
+    if isinstance(warehouse, Warehouse):
+        return warehouse
+    if warehouse == WarehouseOriginChoices.CENTRAL:
+        return get_central_warehouse()
+    found = find_legacy_warehouse(warehouse, project_id)
+    if found is None:
+        raise WarehouseNotFound()
+    return found
+
+
+def _prepare_write(user, warehouse, project_id) -> tuple:
+    """
+    ``(Warehouse, legacy code, project_id)`` of a stock write: the user must operate the warehouse
+    and, in a project warehouse, the movement belongs to that project whatever the caller said.
+    """
+    warehouse_obj = as_warehouse(warehouse, project_id)
+    ensure_can_operate(user, warehouse_obj)
+    # Serialized with a deactivation. The Central cannot be deactivated (and its stock may
+    # already be locked by an RQ delivery): no lock there.
+    if warehouse_obj.kind != WarehouseKindChoices.CENTRAL and not lock_warehouse_shared(warehouse_obj):
+        raise WarehouseInactive()
+    if warehouse_obj.kind == WarehouseKindChoices.PROJECT:
+        project_id = warehouse_obj.project_id
+    return warehouse_obj, legacy_stock_key(warehouse_obj)['warehouse_type'], project_id
 
 
 def _upload_group_pdf_sync(group_id: int) -> None:
@@ -156,7 +196,7 @@ def _upload_group_pdf_sync(group_id: int) -> None:
 
         group = (
             MovementGroup.objects
-            .select_related('registered_by', 'project')
+            .select_related('registered_by', 'project', 'warehouse_obj')
             .prefetch_related('movements', 'movements__inventory')
             .get(pk=group_id)
         )
@@ -209,7 +249,7 @@ class DuplicateExitError(Exception):
     message = DUPLICATE_EXIT_MESSAGE
 
 
-def _recent_duplicate_exit_exists(*, registered_by, warehouse, project_id, destination_type,
+def _recent_duplicate_exit_exists(*, registered_by, warehouse_obj, project_id, destination_type,
                                   destination_detail, destination_personal_id, wanted) -> bool:
     """
     ¿El MISMO usuario registró hace menos de 15 s una salida LIBRE (sin RQ) al mismo destino con
@@ -220,7 +260,8 @@ def _recent_duplicate_exit_exists(*, registered_by, warehouse, project_id, desti
     recent = (
         MovementGroup.objects
         .filter(
-            movement_type='EXIT', registered_by=registered_by, warehouse=warehouse, project_id=project_id,
+            movement_type='EXIT', registered_by=registered_by, warehouse_obj=warehouse_obj,
+            project_id=project_id,
             destination_type=destination_type, destination_detail=destination_detail or '',
             destination_personal_id=destination_personal_id,
             created_at__gte=timezone.now() - DUPLICATE_EXIT_WINDOW,
@@ -241,21 +282,21 @@ def _recent_duplicate_exit_exists(*, registered_by, warehouse, project_id, desti
     return False
 
 
-def find_duplicate_voucher(warehouse: str, voucher_number: str) -> bool:
+def find_duplicate_voucher(warehouse: Warehouse, voucher_number: str) -> bool:
     """True when an EXIT vale with this physical number already exists in the warehouse."""
     if not voucher_number:
         return False
     # iexact: the movements list filters by ``voucher_number__iexact``, so 'S-12' and 's-12' are
     # the same physical vale.
     return MovementGroup.objects.filter(
-        movement_type='EXIT', warehouse=warehouse, voucher_number__iexact=voucher_number.strip(),
+        document_rows_q([warehouse]), movement_type='EXIT', voucher_number__iexact=voucher_number.strip(),
     ).exists()
 
 
 @transaction.atomic
 def register_entry_batch(
     items_data: list,
-    warehouse: str,
+    warehouse,
     project_id,
     source_type: str,
     supplier_name: str,
@@ -271,6 +312,7 @@ def register_entry_batch(
     internal_transfer: str = '',
     destination_personal_id=None,
     import_batch_id=None,
+    from_transfer: bool = False,
 ):
     """
     Register multiple inventory entries as a single vale (MovementGroup).
@@ -280,6 +322,8 @@ def register_entry_batch(
         - 'quantity': numeric
         - 'line': int (optional, used to suffix the movement_number)
         - 'tag', 'notes', 'source_key': optional per-line data (SYSPCC-025)
+        - 'location': optional free-text location in a warehouse other than the Central
+          (SYSPCC-046, already normalized); empty keeps the current one
 
     The keyword-only arguments are optional (SYSPCC-025); callers that do not
     pass them (e.g. the WorkflowEngine) behave exactly as before, with
@@ -297,10 +341,22 @@ def register_entry_batch(
         'destination_personal_id': destination_personal_id,
     }
 
+    warehouse_obj, warehouse, project_id = _prepare_write(registered_by, warehouse, project_id)
+    # SYSPCC-047: outside the Central, what comes from another warehouse is received in its
+    # transfer. In the Central this source is still the internal transfer between floors.
+    if source_type == 'TRANSFER_IN' and warehouse_obj.kind != WarehouseKindChoices.CENTRAL and not from_transfer:
+        raise UseTransferEndpoint(
+            'Lo que llega de otro almacén se recibe en el traslado («Traslados» › «Por recibir»), '
+            'no como ingreso.'
+        )
+    if any(d.get('location') for d in items_data):
+        require_site_warehouse(warehouse_obj)
+
     group = MovementGroup.objects.create(
         group_number=_generate_group_number('ENTRY'),
         movement_type='ENTRY',
         warehouse=warehouse,
+        warehouse_obj=warehouse_obj,
         project_id=project_id,
         source_type=source_type,
         supplier_name=supplier_name or '',
@@ -319,7 +375,7 @@ def register_entry_batch(
         incoming[d['inventory_id']] = incoming.get(d['inventory_id'], Decimal('0')) + Decimal(str(d['quantity']))
     for inv_id in sorted(incoming):
         inventory = Inventory.objects.get(pk=inv_id)
-        pre_stock = _get_or_create_stock(inventory, warehouse, project_id)
+        pre_stock = _get_or_create_stock(inventory, warehouse_obj, project_id)
         locked = InventoryStock.objects.select_for_update().get(pk=pre_stock.pk)
         if locked.quantity + incoming[inv_id] > MAX_STOCK_QUANTITY:
             raise ValueError(
@@ -338,6 +394,7 @@ def register_entry_batch(
             inventory=inventory,
             quantity=quantity,
             warehouse=warehouse,
+            warehouse_obj=warehouse_obj,
             project_id=project_id,
             source_type=source_type,
             supplier_name=supplier_name or '',
@@ -351,9 +408,13 @@ def register_entry_batch(
             **header,
         )
 
-        stock = _get_or_create_stock(inventory, warehouse, project_id)
+        stock = _get_or_create_stock(inventory, warehouse_obj, project_id)
         stock.quantity = F('quantity') + quantity
-        stock.save(update_fields=['quantity', 'last_updated'])
+        changed = ['quantity', 'last_updated']
+        if item_data.get('location'):
+            stock.site_location = item_data['location']
+            changed.append('site_location')
+        stock.save(update_fields=changed)
 
     # Fire async PDF generation + OneDrive upload after the transaction commits.
     # PDF upload is handled by the view layer after the transaction commits
@@ -364,7 +425,7 @@ def register_entry_batch(
 @transaction.atomic
 def register_exit_batch(
     items_data: list,
-    warehouse: str,
+    warehouse,
     project_id,
     destination_type: str,
     destination_detail: str,
@@ -382,6 +443,7 @@ def register_exit_batch(
     destination_personal_id=None,
     import_batch_id=None,
     reject_recent_duplicate: bool = False,
+    from_transfer: bool = False,
 ):
     """
     Register multiple inventory exits as a single vale (MovementGroup).
@@ -410,6 +472,14 @@ def register_exit_batch(
     (last EXIT number). Taking the counter first serializes the exits, which also makes the EXIT vale
     number race-free.
     """
+    # SYSPCC-047: an exit towards another warehouse only exists as part of a transfer.
+    if destination_type == MovementDestinationChoices.WAREHOUSE and not from_transfer:
+        raise UseTransferEndpoint()
+    warehouse_obj, warehouse, project_id = _prepare_write(registered_by, warehouse, project_id)
+    # Fase 2 layout: moving material between floors only exists in the Central.
+    if destination_type == 'TRANSFER_OUT' and warehouse_obj.kind != WarehouseKindChoices.CENTRAL:
+        raise FloorTransferCentralOnly()
+
     requested_by = (
         User.objects.filter(pk=requested_by_id).first() if requested_by_id else None
     )
@@ -444,7 +514,7 @@ def register_exit_batch(
     locked_stocks: dict[int, InventoryStock] = {}
     for inv_id in sorted(requested_by_inventory):
         inventory = Inventory.objects.get(pk=inv_id)
-        stock = _get_or_create_stock(inventory, warehouse, project_id)
+        stock = _get_or_create_stock(inventory, warehouse_obj, project_id)
         stock = InventoryStock.objects.select_for_update().get(pk=stock.pk)
         requested = requested_by_inventory[inv_id]
         if stock.quantity < requested:
@@ -457,7 +527,7 @@ def register_exit_batch(
     # Double-submit defence, under the stock locks taken above (a concurrent identical request waits
     # for them and sees this one committed) and BEFORE a number is taken.
     if reject_recent_duplicate and _recent_duplicate_exit_exists(
-        registered_by=registered_by, warehouse=warehouse, project_id=project_id,
+        registered_by=registered_by, warehouse_obj=warehouse_obj, project_id=project_id,
         destination_type=destination_type, destination_detail=destination_detail,
         destination_personal_id=destination_personal_id,
         wanted={inv_id: qty for inv_id, qty in requested_by_inventory.items()},
@@ -477,6 +547,7 @@ def register_exit_batch(
         internal_guide_number=internal_guide_number,
         movement_type='EXIT',
         warehouse=warehouse,
+        warehouse_obj=warehouse_obj,
         project_id=project_id,
         destination_type=destination_type,
         destination_detail=destination_detail or '',
@@ -496,6 +567,7 @@ def register_exit_batch(
             inventory=inventory,
             quantity=quantity,
             warehouse=warehouse,
+            warehouse_obj=warehouse_obj,
             project_id=project_id,
             destination_type=destination_type,
             destination_detail=destination_detail or '',
@@ -537,7 +609,7 @@ def register_exit_batch(
 def register_entry(
     inventory: Inventory,
     quantity,
-    warehouse: str,
+    warehouse,
     project_id,
     source_type: str,
     supplier_name: str,
@@ -546,6 +618,7 @@ def register_entry(
     registered_by: User,
     *,
     tag: str = '',
+    location: str = '',
     **header,
 ) -> InventoryMovement:
     """
@@ -555,7 +628,10 @@ def register_entry(
     voucher_number, po_number, guide_number, internal_transfer, ...).
     """
     group = register_entry_batch(
-        items_data=[{'inventory_id': inventory.pk, 'quantity': quantity, 'line': 1, 'tag': tag}],
+        items_data=[{
+            'inventory_id': inventory.pk, 'quantity': quantity, 'line': 1, 'tag': tag,
+            'location': location,
+        }],
         warehouse=warehouse,
         project_id=project_id,
         source_type=source_type,
@@ -573,7 +649,7 @@ def register_entry(
 def register_exit(
     inventory: Inventory,
     quantity,
-    warehouse: str,
+    warehouse,
     project_id,
     destination_type: str,
     destination_detail: str,
@@ -610,7 +686,7 @@ def register_exit(
 def register_adjustment(
     inventory: Inventory,
     quantity,  # positive = add, negative = subtract
-    warehouse: str,
+    warehouse,
     project_id,
     notes: str,
     registered_by: User,
@@ -627,7 +703,8 @@ def register_adjustment(
     """
     # Same lock pattern as register_exit_batch: hold a row lock for the duration of
     # the transaction so a concurrent adjustment/exit can't race past this check.
-    stock = _get_or_create_stock(inventory, warehouse, project_id)
+    warehouse_obj, warehouse, project_id = _prepare_write(registered_by, warehouse, project_id)
+    stock = _get_or_create_stock(inventory, warehouse_obj, project_id)
     stock = InventoryStock.objects.select_for_update().get(pk=stock.pk)
 
     qty = Decimal(str(quantity))
@@ -649,6 +726,7 @@ def register_adjustment(
         inventory=inventory,
         quantity=abs(qty),
         warehouse=warehouse,
+        warehouse_obj=warehouse_obj,
         project_id=project_id,
         source_type='ADJUSTMENT' if qty > 0 else '',
         destination_type='ADJUSTMENT' if qty < 0 else '',

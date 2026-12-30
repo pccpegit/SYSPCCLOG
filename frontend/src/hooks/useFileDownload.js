@@ -19,8 +19,10 @@ export default function useFileDownload() {
     try {
       await downloadResponse(request(), fallbackName);
       return true;
-    } catch {
-      showToast({ type: 'error', message: errorMessage });
+    } catch (err) {
+      // SYSPCC-045: `errorMessage` puede ser `(err) => string | Promise<string>`.
+      const message = typeof errorMessage === 'function' ? await errorMessage(err) : errorMessage;
+      showToast({ type: 'error', message });
       return false;
     } finally {
       inFlight.current = false;

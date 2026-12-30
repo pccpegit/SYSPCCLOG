@@ -94,8 +94,9 @@ class TestRoleLabelsInMessages:
     def test_storage_denied_message_uses_the_official_label(self):
         assert 'Jefe Logístico' in wh_views.STORAGE_DENIED and 'Jefatura' not in wh_views.STORAGE_DENIED
 
-    def test_the_403_a_site_warehouse_user_gets_names_the_official_label(self, epp_item):
-        user = make_user('site_wh', RoleChoices.SITE_WAREHOUSE)
+    def test_the_403_of_a_location_change_names_the_official_label(self, epp_item):
+        # A coordinator edits the catalog but not locations (a site keeper gets CATALOG_FORBIDDEN).
+        user = make_user('log_coord', RoleChoices.LOGISTICS_COORDINATOR)
         resp = client_for(user).patch(f'{INVENTORY}{epp_item.pk}/', {'location': 'F3-2'}, format='json')
         assert resp.status_code == 403
         assert 'Jefe Logístico' in resp.data['detail']
@@ -242,10 +243,10 @@ class TestPdfWording:
         assert 'N° de factura' in text and 'Proveedor Inventado' in text
         assert 'Guía de remisión' not in text and 'OC / PO' not in text
 
-    def test_the_internal_transfer_source_is_called_transferencia_entrante(self, epp_item, central_warehouse):
+    def test_the_internal_transfer_source_is_named_as_between_floors(self, epp_item, central_warehouse):
         group = _entry(epp_item, 1, central_warehouse, date(2026, 10, 5), source_type='TRANSFER_IN')
         text = _pdf_text(generate_group_pdf(MovementGroup.objects.get(pk=group.pk)))
-        assert 'Transferencia entrante' in text and 'Traslado' not in text
+        assert 'Transferencia interna (entre pisos)' in text and 'Traslado' not in text
 
     def test_the_single_movement_pdf_follows_the_same_wording(self, epp_item, central_warehouse):
         movement = svc.register_entry(
@@ -267,7 +268,8 @@ class TestExcelWording:
         sheet = openpyxl.load_workbook(io.BytesIO(resp.content)).active
         assert [c.value for c in sheet[1]] == [
             'Código', 'Descripción', 'Unidad', 'Categoría', 'Tipo',
-            'Marca', 'Modelo', 'Ubicación', 'Stock total', 'Stock mínimo',
+            'Marca', 'Modelo', 'Ubicación', 'Stock total', 'Stock mínimo', 'Almacén',
+            'Ubicación en obra',
         ]
 
     def test_a_floor_only_item_exports_its_floor_not_a_blank(self, make_item, central_warehouse):

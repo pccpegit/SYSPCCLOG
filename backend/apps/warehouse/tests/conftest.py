@@ -14,7 +14,7 @@ from rest_framework.test import APIClient
 from apps.core.enums import ItemTypeChoices, RoleChoices, WarehouseOriginChoices
 from apps.core.models import Personal, UserRole
 from apps.core.throttling import ThrottleCacheMixin
-from apps.warehouse.models import Inventory, InventoryStock
+from apps.warehouse.models import Inventory, InventoryStock, Warehouse
 
 User = get_user_model()
 
@@ -87,8 +87,41 @@ def client_for(user):
 
 
 @pytest.fixture
-def central_warehouse(db):
+def central_warehouse(central_store):
+    # The store is ensured too: a ``transaction=True`` test flushes the one the migration creates.
     return make_user('central_wh', RoleChoices.CENTRAL_WAREHOUSE)
+
+
+@pytest.fixture
+def central_store(db):
+    """
+    The Central ``Warehouse`` row (``central_warehouse`` is the USER with that role). Migration
+    0016 creates it, but any ``transaction=True`` test flushes it away: hence get_or_create.
+    """
+    return Warehouse.objects.get_or_create(code='CENTRAL', defaults={'name': 'Almacén Central', 'kind': 'CENTRAL'})[0]
+
+
+@pytest.fixture
+def make_stores(central_store):
+    """
+    SYSPCC-045: a ``project`` sent with a movement no longer creates a warehouse. Create the
+    non-Central ones (historical SITE, OFFICE and one per project) before writing to them.
+    """
+    from apps.warehouse.services.scope import resolve_legacy_warehouse
+
+    def _make(*projects):
+        resolve_legacy_warehouse(WarehouseOriginChoices.SITE)
+        resolve_legacy_warehouse(WarehouseOriginChoices.OFFICE)
+        for project in projects:
+            resolve_legacy_warehouse(WarehouseOriginChoices.SITE, project)
+
+    return _make
+
+
+def grant_logistics(user):
+    """Extra role for tests whose actor writes to several warehouses (SYSPCC-045: only Logistics)."""
+    UserRole.objects.create(user=user, role=RoleChoices.LOGISTICS_CHIEF)
+    return user
 
 
 @pytest.fixture

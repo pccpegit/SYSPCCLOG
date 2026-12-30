@@ -40,6 +40,7 @@ CATALOG: dict[str, tuple[str, str]] = {
         BLOCKER, 'El stock de {code} superaría el máximo permitido ({quantity}) al aplicar los movimientos.',
     ),
     'CODIGO_DUPLICADO_DISTINTO': (BLOCKER, 'El código {code} aparece repetido con descripción o unidad distintas.'),
+    'ALMACEN_NO_CENTRAL': (BLOCKER, '{origin} La importación de Excel es solo para el Almacén Central.'),
     # --- errors (row skipped) ---------------------------------------------
     'CANTIDAD_VACIA': (ERROR, 'La cantidad está vacía.'),
     'CANTIDAD_INVALIDA': (
@@ -110,6 +111,7 @@ CODE_LABELS: dict[str, str] = {
     'STOCK_NEGATIVO': 'El stock quedaría negativo',
     'STOCK_EXCEDIDO': 'El stock superaría el máximo permitido',
     'CODIGO_DUPLICADO_DISTINTO': 'Código repetido con datos distintos',
+    'ALMACEN_NO_CENTRAL': 'Fila de un almacén que no es el Central',
     'CANTIDAD_VACIA': 'Cantidad vacía',
     'CANTIDAD_INVALIDA': 'Cantidad no válida',
     'FECHA_INVALIDA': 'Fecha no válida',

@@ -23,7 +23,7 @@ from django.utils import timezone
 from apps.warehouse.models import InventoryMovement, InventoryStock, MovementGroup
 from apps.warehouse.services import movements as svc
 
-from .conftest import client_for
+from .conftest import client_for, grant_logistics
 from .qa_support import INVENTORY, MOVEMENTS, snapshot_database, tolerant_client
 
 pytestmark = pytest.mark.django_db
@@ -200,9 +200,10 @@ def _exit(item, qty, user, when, warehouse='CENTRAL'):
 
 
 @pytest.fixture
-def history(make_item, central_warehouse):
+def history(make_item, central_warehouse, make_stores):
     """A scripted life of three items: carga inicial, ingresos, egresos, ajustes, un sin fecha y obra."""
-    u = central_warehouse
+    make_stores()                                    # one line goes to the historical SITE store,
+    u = grant_logistics(central_warehouse)           # which only Logistics operates (SYSPCC-045)
     a = make_item('EPP000001', 'GUANTE T: L', 'EA')
     b = make_item('EPP000002', 'CASCO', 'EA')
     c = make_item('LYPCC0001', 'LIQUIDO', 'LT')

@@ -61,12 +61,11 @@ describe('TransferenciaPage', () => {
     await waitFor(() => expect(api.registerExitBatch).toHaveBeenCalledTimes(1));
     expect(api.registerExitBatch).toHaveBeenCalledWith({
       items: [{ inventory: 1, quantity: 2 }],
-      warehouse: 'CENTRAL',
       movement_date: localISODate(),
       destination_type: 'TRANSFER_OUT',
       destination_detail: 'ALM - PRIMER PISO',
       internal_transfer: '2do piso → 1er piso',
-    });
+    }, 1);
     expect(await screen.findByRole('heading', { name: 'Transferencia registrada' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Inventario' })).toHaveAttribute('href', '/almacen/inventario');
   });

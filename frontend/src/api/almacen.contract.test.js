@@ -23,6 +23,9 @@ describe('api/almacen — lecturas', () => {
     ['getKardex', [7, { date_from: '2026-10-01' }], 'get', '/warehouse/inventory/7/kardex/', { params: { date_from: '2026-10-01' } }],
     ['getCategories', [], 'get', '/warehouse/inventory/categories/'],
     ['getAlerts', [], 'get', '/warehouse/inventory/alerts/'],
+    ['getWarehouseScope', [], 'get', '/warehouse/scope/'],
+    ['getAvailableProjects', [], 'get', '/warehouse/warehouses/available-projects/'],
+    ['getWarehouses', [{ page: 2 }], 'get', '/warehouse/warehouses/', { params: { page: 2 } }],
     ['getSummary', [], 'get', '/warehouse/inventory/summary/'],
     ['getLocationLayout', [], 'get', '/warehouse/inventory/location-layout/'],
     ['getMovementSummary', [{ page: 2 }], 'get', '/warehouse/inventory/movement-summary/', { params: { page: 2 } }],
@@ -53,6 +56,11 @@ describe('api/almacen — escrituras', () => {
     expect(client[method]).toHaveBeenCalledWith(url, { a: 1 });
   });
 
+  it('setItemLocation manda el almacén y el texto (vacío para borrar)', () => {
+    almacen.setItemLocation(7, '', 2);
+    expect(client.post).toHaveBeenCalledWith('/warehouse/inventory/7/set-location/', { location: '', warehouse: 2 });
+  });
+
   it('assignLocations envuelve la lista en {assignments}', () => {
     almacen.assignLocations([{ inventory: 1, location: 'F3-2' }]);
     expect(client.post).toHaveBeenCalledWith('/warehouse/inventory/assign-locations/', {
@@ -65,6 +73,37 @@ describe('api/almacen — escrituras', () => {
     almacen.updateInventoryItem(5, { observation: 'x' });
     expect(client.patch).toHaveBeenCalledWith('/warehouse/inventory/5/', { observation: 'x' });
     expect(client.put).toHaveBeenCalledWith('/warehouse/inventory/5/', { observation: 'x' });
+  });
+});
+
+describe('api/almacen — almacén explícito (SYSPCC-045)', () => {
+  it.each([
+    ['getInventory', [{ search: 'x' }, 3], { params: { search: 'x', warehouse: 3 } }],
+    ['getKardex', [7, {}, 3], { params: { warehouse: 3 } }],
+    ['getAlerts', [3], { params: { warehouse: 3 } }],
+    ['getSummary', [3], { params: { warehouse: 3 } }],
+    ['getMovements', [{ page: 1 }, 3], { params: { page: 1, warehouse: 3 } }],
+    ['getMovementSummary', [{}, 3], { params: { warehouse: 3 } }],
+    ['exportInventory', [{}, 3], { params: { warehouse: 3 }, responseType: 'blob' }],
+    ['exportMovementSummary', [{}, 3], { params: { warehouse: 3 }, responseType: 'blob' }],
+    ['exportMovements', [{}, 3], { params: { warehouse: 3 }, responseType: 'blob' }],
+  ])('%s manda ?warehouse=<id>', (name, args, config) => {
+    almacen[name](...args);
+    expect(client.get.mock.calls[0][1]).toEqual(config);
+  });
+
+  it.each(['registerEntry', 'registerEntryBatch', 'registerExit', 'registerExitBatch', 'registerEppDelivery'])(
+    '%s manda warehouse en el cuerpo', (name) => {
+      almacen[name]({ a: 1 }, 3);
+      expect(client.post.mock.calls[0][1]).toEqual({ a: 1, warehouse: 3 });
+    },
+  );
+
+  it('createWarehouse y updateWarehouse usan POST y PATCH', () => {
+    almacen.createWarehouse({ project: 10 });
+    almacen.updateWarehouse(2, { is_active: false });
+    expect(client.post).toHaveBeenCalledWith('/warehouse/warehouses/', { project: 10 });
+    expect(client.patch).toHaveBeenCalledWith('/warehouse/warehouses/2/', { is_active: false });
   });
 });
 

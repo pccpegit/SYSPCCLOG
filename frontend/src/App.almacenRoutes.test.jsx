@@ -12,9 +12,19 @@ vi.mock('./context/AuthContext', () => ({
   AuthProvider: ({ children }) => children,
 }));
 
+// Almacén activo del shell simulado (por defecto, el Central).
+const shellWarehouse = vi.hoisted(() => ({ value: undefined }));
 vi.mock('./components/layout/WarehouseShell', async () => {
   const { Outlet } = await import('react-router-dom');
-  return { default: () => (<div data-testid="shell"><Outlet /></div>) };
+  const { ActiveWarehouseContext } = await import('./context/contexts');
+  const { makeWarehouseContext } = await import('./test/warehouseFixtures');
+  return {
+    default: () => (
+      <ActiveWarehouseContext.Provider value={makeWarehouseContext(shellWarehouse.value)}>
+        <div data-testid="shell"><Outlet /></div>
+      </ActiveWarehouseContext.Provider>
+    ),
+  };
 });
 
 // Declaración de función (no const): vi.mock se eleva sobre el resto del módulo.
@@ -50,7 +60,13 @@ function visit(path, roles, { authenticated = true, loading = false } = {}) {
   return render(<App />);
 }
 
-beforeEach(() => vi.clearAllMocks());
+vi.mock('./pages/almacen/PickingPage', () => stub('PANTALLA Picking'));
+vi.mock('./pages/almacen/AlmacenesPage', () => stub('PANTALLA Almacenes'));
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  shellWarehouse.value = undefined;
+});
 
 describe('/almacen — acceso al módulo', () => {
   it.each(WAREHOUSE_ROLES)('%s entra al tablero', async (role) => {
@@ -93,13 +109,13 @@ describe('/almacen/importar — solo Almacén Central y Jefatura de Logística',
   });
 });
 
-describe('/almacen/transferencia — solo Almacén Central y de Obra', () => {
-  it.each(['CENTRAL_WAREHOUSE', 'SITE_WAREHOUSE'])('%s ve la pantalla', async (role) => {
+describe('/almacen/transferencia — solo el almacenero del Central', () => {
+  it.each(['CENTRAL_WAREHOUSE'])('%s ve la pantalla', async (role) => {
     visit('/almacen/transferencia', [role]);
     expect(await screen.findByText('PANTALLA Transferencia')).toBeInTheDocument();
   });
 
-  it.each(['LOGISTICS_COORDINATOR', 'LOGISTICS_SUPERVISOR', 'LOGISTICS_CHIEF'])('%s vuelve al tablero', async (role) => {
+  it.each(['SITE_WAREHOUSE', 'LOGISTICS_COORDINATOR', 'LOGISTICS_SUPERVISOR', 'LOGISTICS_CHIEF'])('%s vuelve al tablero', async (role) => {
     visit('/almacen/transferencia', [role]);
     expect(await screen.findByText('PANTALLA Tablero')).toBeInTheDocument();
     expect(screen.queryByText('PANTALLA Transferencia')).not.toBeInTheDocument();
@@ -133,3 +149,54 @@ describe('/almacen — usuario que debe cambiar la contraseña', () => {
     expect(screen.queryByText('PANTALLA Resumen')).not.toBeInTheDocument();
   });
 });
+
+describe('/almacen — funciones del Almacén Central (SYSPCC-045)', () => {
+  it.each([
+    ['/almacen/importar', 'Importar', 'Importar Excel'],
+    ['/almacen/pendientes', 'Pendientes', 'RQ Pendientes'],
+    ['/almacen/pendientes/4/picking', 'Picking', 'Picking'],
+    ['/almacen/transferencia', 'Transferencia', 'Transferencia interna'],
+  ])('%s con un almacén de obra activo explica que es del Central', async (path, screenName, feature) => {
+    const { OBRA_A } = await import('./test/warehouseFixtures');
+    shellWarehouse.value = { active: OBRA_A };
+    visit(path, ['CENTRAL_WAREHOUSE']);
+    expect(await screen.findByRole('heading', { name: 'Función del Almacén Central' })).toBeInTheDocument();
+    expect(screen.getByText(`«${feature}» solo se usa en el Almacén Central.`)).toBeInTheDocument();
+    expect(screen.queryByText(`PANTALLA ${screenName}`)).not.toBeInTheDocument();
+  });
+});
+
+describe('/almacen/almacenes — solo Jefatura de Logística', () => {
+  it('LOGISTICS_CHIEF ve la pantalla', async () => {
+    visit('/almacen/almacenes', ['LOGISTICS_CHIEF']);
+    expect(await screen.findByText('PANTALLA Almacenes')).toBeInTheDocument();
+  });
+
+  it.each(WAREHOUSE_ROLES.filter((r) => r !== 'LOGISTICS_CHIEF'))('%s vuelve al tablero', async (role) => {
+    visit('/almacen/almacenes', [role]);
+    expect(await screen.findByText('PANTALLA Tablero')).toBeInTheDocument();
+    expect(screen.queryByText('PANTALLA Almacenes')).not.toBeInTheDocument();
+  });
+});
+
+describe('/almacen/pendientes — almacenero de obra', () => {
+  it('con su obra activa ve la lista, pero no el picking', async () => {
+    const { OBRA_A } = await import('./test/warehouseFixtures');
+    shellWarehouse.value = { active: OBRA_A };
+    visit('/almacen/pendientes', ['SITE_WAREHOUSE']);
+    expect(await screen.findByText('PANTALLA Pendientes')).toBeInTheDocument();
+    window.history.pushState({}, '', '/almacen/pendientes/4/picking');
+    render(<App />);
+    expect(await screen.findByRole('heading', { name: 'Función del Almacén Central' })).toBeInTheDocument();
+    expect(screen.queryByText('PANTALLA Picking')).not.toBeInTheDocument();
+  });
+});
+
+describe('/almacen/pendientes — almacenero de obra sin almacén (R-1)', () => {
+  it('la ruta lo deja entrar', async () => {
+    shellWarehouse.value = { active: null, warehouses: [] };
+    visit('/almacen/pendientes', ['SITE_WAREHOUSE']);
+    expect(await screen.findByText('PANTALLA Pendientes')).toBeInTheDocument();
+  });
+});
+

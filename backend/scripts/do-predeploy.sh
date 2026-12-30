@@ -7,3 +7,6 @@ set -e
 
 python manage.py migrate --noinput
 python manage.py seed_data
+# SYSPCC-043: asigna almacen a las filas que los pods anteriores escribieron sin el.
+# Idempotente. Conviene repetirlo a mano tras el cambio de pods.
+python manage.py sync_warehouse_fk

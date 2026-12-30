@@ -8,6 +8,7 @@ from django.utils import timezone
 
 from apps.warehouse.models import InventoryMovement, InventoryStock, MovementGroup
 from apps.warehouse.services import movements as svc
+from apps.warehouse.services.scope import get_central_warehouse, resolve_legacy_warehouse
 from .conftest import client_for
 
 MOV = '/api/v1/warehouse/movements/'
@@ -100,11 +101,12 @@ class TestServiceDocumentFields:
 
     def test_find_duplicate_voucher_is_scoped_by_warehouse_and_exit(self, epp_item, central_warehouse):
         _exit(epp_item, 1, central_warehouse, voucher_number='3425')
-        assert svc.find_duplicate_voucher('CENTRAL', '3425') is True
-        assert svc.find_duplicate_voucher('SITE', '3425') is False
-        assert svc.find_duplicate_voucher('CENTRAL', '') is False
+        central = get_central_warehouse()
+        assert svc.find_duplicate_voucher(central, '3425') is True
+        assert svc.find_duplicate_voucher(resolve_legacy_warehouse('SITE'), '3425') is False
+        assert svc.find_duplicate_voucher(central, '') is False
         _entry(epp_item, 1, central_warehouse, voucher_number='777')
-        assert svc.find_duplicate_voucher('CENTRAL', '777') is False  # entradas no cuentan
+        assert svc.find_duplicate_voucher(central, '777') is False  # entradas no cuentan
 
     def test_adjustment_gets_operational_date(self, epp_item, central_warehouse):
         mv = svc.register_adjustment(epp_item, Decimal('-1'), 'CENTRAL', None, 'merma', central_warehouse)

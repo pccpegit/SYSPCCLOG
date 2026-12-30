@@ -10,8 +10,7 @@ from decimal import Decimal, InvalidOperation
 from django.conf import settings
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
-from django.db.models import Prefetch, ProtectedError, Q, Sum, DecimalField, Value, F
-from django.db.models.functions import Coalesce
+from django.db.models import Prefetch, ProtectedError, Q, Sum, F
 from django.http import Http404, HttpResponse
 from django.utils import timezone
 from django.utils.dateparse import parse_date
@@ -29,19 +28,20 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import IsAuthenticated, BasePermission
 from rest_framework.response import Response
 
-from apps.warehouse.models import Inventory, InventoryStock, InventoryMovement, MovementGroup
+from apps.warehouse.models import Inventory, InventoryStock, InventoryMovement, MovementGroup, Warehouse
 from apps.warehouse.permissions import (
     PERSON_DESTINATION_TYPES,
     CanAssignLocations,
     CanDeliverEPP,
+    CanEditCatalog,
     CanLinkPersonal,
     IsWarehouseRole,
     can_assign_locations,
-    movement_scope_error,
 )
 from apps.warehouse.serializers import (
     AssignLocationsSerializer,
     EppDeliverySerializer,
+    SetLocationSerializer,
     LinkPersonalSerializer,
     document_kwargs,
     InventoryListSerializer,
@@ -55,6 +55,8 @@ from apps.warehouse.serializers import (
 )
 from apps.warehouse.query_guard import RejectNulQueryParamsMixin
 from apps.warehouse.serializers_rq import DeliverableRequestSerializer
+from apps.warehouse.serializers_warehouses import warehouse_ref
+from apps.warehouse.services import access
 from apps.warehouse.services import catalog as catalog_svc
 from apps.warehouse.services.dates import operational_date_label
 from apps.warehouse.services import epp as epp_svc
@@ -62,12 +64,21 @@ from apps.warehouse.services import exports as exports_svc
 from apps.warehouse.services import kardex as kardex_svc
 from apps.warehouse.services import locations as locations_svc
 from apps.warehouse.services import movements as warehouse_svc
+from apps.warehouse.services import site_locations as site_locations_svc
+from apps.warehouse.services import transfer_links as transfer_links_svc
+from apps.warehouse.services import transfers as transfers_svc
+from apps.warehouse.services import warehouse_labels
 from apps.warehouse.services.guides import GuideNumberBusyError
 from apps.warehouse.services.personal_matching import NO_DESTINATION_LABEL, destination_key
 from apps.warehouse.services.onedrive import OneDriveService
 from apps.warehouse.services.pdf_generator import generate_movement_pdf, generate_group_pdf
-from apps.warehouse.throttling import WarehouseExitThrottle, WarehouseLookupThrottle
-from apps.core.enums import WarehouseOriginChoices
+from apps.warehouse.throttling import (
+    WarehouseExitThrottle,
+    WarehouseLocationThrottle,
+    WarehouseLookupThrottle,
+)
+from apps.core.enums import MovementDestinationChoices, WarehouseKindChoices
+from apps.warehouse.services.scope import central_pool_q, stock_rows_q
 from apps.core.utils.excel import sanitize_excel_value, truncate_for_export
 
 logger = logging.getLogger(__name__)
@@ -229,30 +240,94 @@ STORAGE_DENIED = (
 )
 
 
-def _enforce_movement_scope(request, warehouse, *, destination_type=None, personal=None):
-    """403 when the user's role cannot operate that warehouse / hand material to a person."""
-    person = destination_type in PERSON_DESTINATION_TYPES or personal is not None
-    message = movement_scope_error(request.user, warehouse, person_destination=person)
-    if message:
-        logger.warning(
-            'warehouse.movement.scope_denied',
-            extra={'user_id': request.user.id, 'warehouse': warehouse, 'person_destination': person},
-        )
-        raise PermissionDenied(message)
+MIN_STOCK_DENIED = (
+    'Solo Almacén Central y Logística pueden fijar el stock mínimo. Cree el ítem sin stock mínimo.'
+)
+
+
+def _write_warehouse(request, raw, *, destination_type=None, personal=None):
+    """The warehouse a write goes to, checked against the user's scope and destination."""
+    warehouse = access.resolve_warehouse(request.user, raw, write=True)
+    if destination_type in PERSON_DESTINATION_TYPES or personal is not None:
+        access.ensure_can_hand_to_person(request.user, warehouse)
+    return warehouse
+
+
+class WarehouseScopedMixin:
+    """``?warehouse=`` of a read, resolved once per request (SYSPCC-045)."""
+
+    def _selected_warehouse(self):
+        if not hasattr(self, '_selected'):
+            self._selected = access.resolve_warehouse(
+                self.request.user, self.request.query_params.get('warehouse'), required=False,
+            )
+        return self._selected
+
+    def _read_scope(self):
+        """``None`` (everything) or the list of warehouses this read covers."""
+        if not hasattr(self, '_scope'):
+            self._scope = access.read_scope(self.request.user, self._selected_warehouse())
+        return self._scope
 
 
 # ---------------------------------------------------------------------------
 # Inventory ViewSet
 # ---------------------------------------------------------------------------
 
-class InventoryViewSet(RejectNulQueryParamsMixin, viewsets.ModelViewSet):
+class InventoryViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets.ModelViewSet):
     """Full CRUD for the inventory catalog plus auxiliary read actions."""
 
     permission_classes = [IsAuthenticated, IsWarehouseRole]
     pagination_class = WarehousePagination
-    queryset = Inventory.objects.select_related('project').prefetch_related(
-        'stocks', 'stocks__project'
-    ).all()
+    queryset = Inventory.objects.select_related('project').all()
+
+    def get_queryset(self):
+        # The catalog is shared; its STOCK is only what the reader's scope holds.
+        stocks = access.scope_queryset(
+            InventoryStock.objects.select_related('project', 'warehouse'),
+            self.request.user, self._selected_warehouse(),
+        )
+        return super().get_queryset().prefetch_related(Prefetch('stocks', queryset=stocks))
+
+    def _stock_q(self):
+        """Scope of the stock aggregates (``None``: everything)."""
+        warehouses = self._read_scope()
+        return None if warehouses is None else stock_rows_q(warehouses, 'stocks__')
+
+    def _central_in_scope(self) -> bool:
+        warehouses = self._read_scope()
+        return warehouses is None or any(w.kind == WarehouseKindChoices.CENTRAL for w in warehouses)
+
+    def _show_locations(self) -> bool:
+        """``location`` / ``floor`` of an item are positions in the CENTRAL (SYSPCC-045)."""
+        if not hasattr(self, '_locations_visible'):
+            self._locations_visible = access.has_central_access(self.request.user)
+        return self._locations_visible
+
+    def _catalog_params(self, params):
+        """Without the Central, filtering by floor or location would reveal them: ignored."""
+        if self._show_locations():
+            return params
+        params = params.copy()
+        params.pop('floor', None)
+        params.pop('location_status', None)
+        return params
+
+    def get_serializer_context(self):
+        return {
+            **super().get_serializer_context(),
+            'show_locations': self._show_locations(),
+            'location_source': self._location_source(),
+        }
+
+    def _location_source(self) -> str:
+        return site_locations_svc.location_source(self._read_scope())
+
+    def get_throttles(self):
+        throttles = super().get_throttles()
+        if self.action == 'set_location':
+            throttles.append(WarehouseLocationThrottle())
+        return throttles
 
     def get_serializer_class(self):
         if self.action in ('create', 'update', 'partial_update'):
@@ -262,6 +337,8 @@ class InventoryViewSet(RejectNulQueryParamsMixin, viewsets.ModelViewSet):
     def get_permissions(self):
         if self.action == 'assign_locations':
             return [IsAuthenticated(), CanAssignLocations()]
+        if self.action in ('update', 'partial_update', 'destroy'):
+            return [IsAuthenticated(), IsWarehouseRole(), CanEditCatalog()]
         return super().get_permissions()
 
     # -- catalog writes --------------------------------------------------------
@@ -294,7 +371,17 @@ class InventoryViewSet(RejectNulQueryParamsMixin, viewsets.ModelViewSet):
                 )
                 raise PermissionDenied(STORAGE_DENIED)
 
+    def _guard_minimum_stock(self, serializer):
+        """
+        The minimum stock raises the alerts (and the daily e-mail) of the Central: who cannot
+        operate it creates items without one (SYSPCC-045).
+        """
+        if serializer.validated_data.get('min_stock') and not access.operates_central(self.request.user):
+            logger.warning('warehouse.inventory.min_stock_denied user_id=%s', self.request.user.id)
+            raise PermissionDenied(MIN_STOCK_DENIED, code='CATALOG_FORBIDDEN')
+
     def perform_create(self, serializer):
+        self._guard_minimum_stock(serializer)
         self._guard_storage_fields(serializer)
         super().perform_create(serializer)
 
@@ -338,10 +425,21 @@ class InventoryViewSet(RejectNulQueryParamsMixin, viewsets.ModelViewSet):
 
     def _apply_inventory_filters(self, qs, params):
         """Apply common query filters to an inventory queryset."""
-        qs = catalog_svc.apply_catalog_filters(qs, params)
+        params = self._catalog_params(params)
+        # With only project stores in scope, the search also finds their free-text location.
+        also_search = None
+        warehouses, search = self._read_scope(), params.get('search')
+        if search and warehouses and not self._central_in_scope():
+            also_search = Q(pk__in=InventoryStock.objects.filter(
+                stock_rows_q(warehouses), site_location__icontains=search,
+            ).values('inventory_id'))
+        qs = catalog_svc.apply_catalog_filters(qs, params, also_search=also_search)
         # Annotate total stock at the database level for filtering
-        qs = catalog_svc.annotate_total_stock(qs)
-        return catalog_svc.apply_stock_filters(qs, params)
+        qs = catalog_svc.annotate_total_stock(qs, self._stock_q())
+        return catalog_svc.apply_stock_filters(
+            qs, params,
+            central_q=central_pool_q('stocks__'), central_in_scope=self._central_in_scope(),
+        )
 
     # -- list with filters ---------------------------------------------------
 
@@ -350,15 +448,15 @@ class InventoryViewSet(RejectNulQueryParamsMixin, viewsets.ModelViewSet):
 
         # Support no_page=true for dropdowns that need the full list
         if request.query_params.get('no_page') == 'true':
-            serializer = InventoryListSerializer(qs, many=True)
+            serializer = InventoryListSerializer(qs, many=True, context=self.get_serializer_context())
             return Response(serializer.data)
 
         page = self.paginate_queryset(qs)
         if page is not None:
-            serializer = InventoryListSerializer(page, many=True)
+            serializer = InventoryListSerializer(page, many=True, context=self.get_serializer_context())
             return self.get_paginated_response(serializer.data)
 
-        serializer = InventoryListSerializer(qs, many=True)
+        serializer = InventoryListSerializer(qs, many=True, context=self.get_serializer_context())
         return Response(serializer.data)
 
     # -- kardex (movement history for one item) ------------------------------
@@ -380,7 +478,7 @@ class InventoryViewSet(RejectNulQueryParamsMixin, viewsets.ModelViewSet):
             date_from=date_from,
             date_to=date_to,
             movement_type=request.query_params.get('movement_type') or None,
-            warehouse=request.query_params.get('warehouse') or None,
+            warehouse=self._read_scope(),
         )
         movements = MovementListSerializer(
             [mv for mv, _delta, _balance in result['rows']], many=True
@@ -390,10 +488,34 @@ class InventoryViewSet(RejectNulQueryParamsMixin, viewsets.ModelViewSet):
             data['balance_after'] = float(balance)
 
         return Response({
-            'item': InventoryListSerializer(item).data,
+            'item': InventoryListSerializer(item, context=self.get_serializer_context()).data,
             'opening_stock': float(result['opening_stock']),
             'closing_stock': float(result['closing_stock']),
             'movements': movements,
+        })
+
+    # -- location in a warehouse other than the Central (SYSPCC-046) ----------
+
+    @extend_schema(tags=['warehouse'], summary='Ubicación libre del ítem en un almacén que no es el Central', request=SetLocationSerializer, responses={200: dict, 400: dict, 403: dict, 404: dict})
+    @action(detail=True, methods=['post'], url_path='set-location')
+    def set_location(self, request, pk=None):
+        """
+        Body: ``{"warehouse": <id>, "location": "Estante 3"}``; ``""`` clears it. The
+        Central answers ``USE_ASSIGN_LOCATIONS``.
+        """
+        serializer = SetLocationSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        d = serializer.validated_data
+        try:
+            warehouse = _write_warehouse(request, d.get('warehouse'))
+        except access.WarehouseInactive:
+            raise access.WarehouseInactive(site_locations_svc.INACTIVE_MESSAGE) from None
+        item = self.get_object()
+        location = site_locations_svc.set_site_location(
+            user=request.user, inventory=item, warehouse=warehouse, location=d['location'],
+        )
+        return Response({
+            'inventory': item.pk, 'warehouse': warehouse_ref(warehouse), 'location': location,
         })
 
     # -- recent movements for one item --------------------------------------
@@ -402,9 +524,12 @@ class InventoryViewSet(RejectNulQueryParamsMixin, viewsets.ModelViewSet):
     def recent_movements(self, request, pk=None):
         """Return the 5 most recent movements for a specific inventory item."""
         item = self.get_object()
-        movements = InventoryMovement.objects.filter(inventory=item).select_related(
+        movements = access.scope_queryset(
+            InventoryMovement.objects.filter(inventory=item), request.user,
+            self._selected_warehouse(), 'warehouse_obj',
+        ).select_related(
             'inventory', 'registered_by', 'requested_by', 'authorized_by', 'project',
-            'destination_personal', 'group',
+            'destination_personal', 'group', 'warehouse_obj',
         ).order_by(*MOVEMENT_LIST_ORDERING)[:5]
         return Response(MovementListSerializer(movements, many=True).data)
 
@@ -426,16 +551,17 @@ class InventoryViewSet(RejectNulQueryParamsMixin, viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get'])
     def alerts(self, request):
-        """Return items whose total stock is at or below their minimum threshold."""
-        # SYSPCC-013 FIX 3: aggregate total stock in the DB (same pattern as
-        # `_apply_inventory_filters`) instead of pulling every stock row into
-        # Python and summing with a per-item loop.
-        items = Inventory.objects.annotate(
-            total_stock=Coalesce(
-                Sum('stocks__quantity'),
-                Value(0),
-                output_field=DecimalField(),
-            )
+        """
+        Items whose CENTRAL stock is at or below their minimum (the minimum is a Central alert,
+        SYSPCC-045): ``CENTRAL_ONLY`` for another warehouse, empty without access to the Central.
+        """
+        selected = self._selected_warehouse()
+        if selected is not None and selected.kind != WarehouseKindChoices.CENTRAL:
+            raise access.CentralOnly()
+        if not self._central_in_scope():
+            return Response([])
+        items = catalog_svc.annotate_total_stock(
+            Inventory.objects.all(), central_pool_q('stocks__'),
         ).filter(total_stock__lte=F('min_stock'))
         result = [
             {
@@ -469,6 +595,11 @@ class InventoryViewSet(RejectNulQueryParamsMixin, viewsets.ModelViewSet):
         desc_list = [d.strip() for d in descriptions.split(',') if d.strip()]
         results = []
 
+        # Figures without a warehouse in the reader's scope are null, never another one's stock.
+        selected = self._selected_warehouse()
+        central_visible = self._central_in_scope()
+        site_warehouse = access.project_store(request.user, project_id, selected)
+
         for desc in desc_list:
             inventory = Inventory.objects.filter(
                 Q(description__icontains=desc) | Q(product_code__icontains=desc)
@@ -476,28 +607,36 @@ class InventoryViewSet(RejectNulQueryParamsMixin, viewsets.ModelViewSet):
 
             if inventory:
                 central_stock = InventoryStock.objects.filter(
-                    inventory=inventory, warehouse_type='CENTRAL'
-                ).first()
+                    central_pool_q(), inventory=inventory
+                ).first() if central_visible else None
                 site_stock = InventoryStock.objects.filter(
-                    inventory=inventory, warehouse_type='SITE', project_id=project_id
-                ).first() if project_id else None
+                    stock_rows_q([site_warehouse]), inventory=inventory,
+                ).first() if site_warehouse else None
 
                 results.append({
                     'description': desc,
                     'matched_product': inventory.product_code,
                     'matched_description': inventory.description,
                     'unit': inventory.unit,
-                    'stock_central': float(central_stock.quantity) if central_stock else 0,
-                    'stock_obra': float(site_stock.quantity) if site_stock else 0,
+                    'stock_central': (
+                        None if not central_visible
+                        else float(central_stock.quantity) if central_stock else 0
+                    ),
+                    'stock_obra': (
+                        None if site_warehouse is None
+                        else float(site_stock.quantity) if site_stock else 0
+                    ),
                     'min_stock': float(inventory.min_stock),
-                    'has_stock': (
+                    'has_stock': bool(
                         (central_stock and central_stock.quantity > 0)
                         or (site_stock and site_stock.quantity > 0)
                     ),
                     # SYSPCC-025 (Fase 4, paso 2: identificación de ubicaciones)
-                    'location': inventory.location_display,
-                    'floor': inventory.floor,
-                    'location_status': inventory.location_status,
+                    'location': inventory.location_display if self._show_locations() else '',
+                    'floor': inventory.floor if self._show_locations() else None,
+                    'location_status': (
+                        inventory.location_status if self._show_locations() else locations_svc.NONE
+                    ),
                 })
             else:
                 results.append({
@@ -505,8 +644,8 @@ class InventoryViewSet(RejectNulQueryParamsMixin, viewsets.ModelViewSet):
                     'matched_product': None,
                     'matched_description': None,
                     'unit': None,
-                    'stock_central': 0,
-                    'stock_obra': 0,
+                    'stock_central': 0 if central_visible else None,
+                    'stock_obra': 0 if site_warehouse else None,
                     'min_stock': 0,
                     'has_stock': False,
                     'location': '',
@@ -527,44 +666,54 @@ class InventoryViewSet(RejectNulQueryParamsMixin, viewsets.ModelViewSet):
         today = timezone.localdate()
 
         total_items = Inventory.objects.count()
-        # SYSPCC-013 FIX 3: same DB-side aggregation as `alerts()` — avoid
-        # materializing every stock row in Python just to compare a sum.
-        low_stock_count = Inventory.objects.annotate(
-            total_stock=Coalesce(
-                Sum('stocks__quantity'),
-                Value(0),
-                output_field=DecimalField(),
-            )
-        ).filter(total_stock__lte=F('min_stock')).count()
-        today_entries = InventoryMovement.objects.filter(
-            movement_type='ENTRY', movement_date=today
-        ).count()
-        today_exits = InventoryMovement.objects.filter(
-            movement_type='EXIT', movement_date=today
-        ).count()
+        # Minimum stock and the location layout are of the Central: 0 when it is not in scope.
+        low_stock_count = pending_location_count = 0
+        if self._central_in_scope():
+            low_stock_count = catalog_svc.annotate_total_stock(
+                Inventory.objects.all(), central_pool_q('stocks__'),
+            ).filter(total_stock__lte=F('min_stock')).count()
+            pending_location_count = catalog_svc.filter_location_status(
+                Inventory.objects.all(), 'pending'
+            ).count()
 
+        selected = self._selected_warehouse()
+        movements = access.scope_queryset(
+            InventoryMovement.objects.all(), request.user, selected, 'warehouse_obj',
+        )
+        stocks = access.scope_queryset(InventoryStock.objects.all(), request.user, selected)
         zero_stock_count = catalog_svc.annotate_total_stock(
-            Inventory.objects.all()
+            Inventory.objects.all(), self._stock_q(),
         ).filter(total_stock__lte=0).count()
-        pending_location_count = catalog_svc.filter_location_status(
-            Inventory.objects.all(), 'pending'
-        ).count()
+
+        in_transit = transfers_svc.units_in_transit(self._read_scope())
+        # A transfer is neither a purchase nor consumption: counted apart (SYSPCC-047).
+        today_movements = movements.filter(movement_date=today)
+        of_transfers = Q(group_id__in=transfer_links_svc.transfer_group_ids())
+        counted = {
+            f'today{suffix}_{name}': queryset.filter(movement_type=kind).count()
+            for suffix, queryset in (
+                ('', today_movements.exclude(of_transfers)),
+                ('_transfer', today_movements.filter(of_transfers)),
+            )
+            for name, kind in (('entries', 'ENTRY'), ('exits', 'EXIT'))
+        }
 
         return Response({
             'total_items': total_items,
             'low_stock_count': low_stock_count,
-            'today_entries': today_entries,
-            'today_exits': today_exits,
+            **counted,
             # SYSPCC-025
             'pending_location_count': pending_location_count,
             'zero_stock_count': zero_stock_count,
             # Real stock (InventoryStock), the figure Inventario shows: the "units in stock" KPI.
-            'total_units': float(
-                InventoryStock.objects.aggregate(total=Sum('quantity'))['total'] or 0
+            'total_units': float(stocks.aggregate(total=Sum('quantity'))['total'] or 0),
+            'undated_movements': movements.filter(movement_date__isnull=True).count(),
+            # SYSPCC-047: sent and not yet received, towards and from the scope.
+            'incoming_in_transit_units': float(in_transit['incoming']),
+            'outgoing_in_transit_units': float(in_transit['outgoing']),
+            'pending_resolution_units': float(
+                transfers_svc.units_pending_resolution(self._read_scope())
             ),
-            'undated_movements': InventoryMovement.objects.filter(
-                movement_date__isnull=True
-            ).count(),
         })
 
     # -- location layout + assignment (Fase 3: Almacenamiento) ---------------
@@ -638,10 +787,8 @@ class InventoryViewSet(RejectNulQueryParamsMixin, viewsets.ModelViewSet):
         """Filtered/annotated queryset of the movement summary + the parsed filters."""
         params = request.query_params
         date_from, date_to = _parse_date_range(params)
-        warehouse = params.get('warehouse') or None
-        if warehouse and warehouse not in dict(WarehouseOriginChoices.choices):
-            raise drf_serializers.ValidationError({'warehouse': 'Almacén inválido.'})
-        base = catalog_svc.apply_catalog_filters(Inventory.objects.all(), params)
+        warehouse = self._read_scope()
+        base = catalog_svc.apply_catalog_filters(Inventory.objects.all(), self._catalog_params(params))
         qs = kardex_svc.movement_summary_qs(
             base,
             date_from=date_from,
@@ -669,6 +816,7 @@ class InventoryViewSet(RejectNulQueryParamsMixin, viewsets.ModelViewSet):
         """
         qs, base, f = self._summary_queryset(request)
         has_date_filter = bool(f['date_from'] or f['date_to'])
+        show_location = self._show_locations()
         meta = {
             'date_from': f['date_from'],
             'date_to': f['date_to'],
@@ -676,7 +824,12 @@ class InventoryViewSet(RejectNulQueryParamsMixin, viewsets.ModelViewSet):
                 kardex_svc.count_undated_movements(base.values('pk'), f['warehouse'])
                 if has_date_filter else 0
             ),
-            'totals': kardex_svc.summary_totals(qs),
+            'totals': {
+                **kardex_svc.summary_totals(qs),
+                **kardex_svc.transfer_totals(
+                    qs, warehouses=f['warehouse'], date_from=f['date_from'], date_to=f['date_to'],
+                ),
+            },
             # Items whose real stock has no movements behind it (seeded, edited in the admin or
             # loaded before the ledger): null when a date filter applies.
             'untracked_stock': kardex_svc.untracked_totals(
@@ -687,10 +840,11 @@ class InventoryViewSet(RejectNulQueryParamsMixin, viewsets.ModelViewSet):
 
         if request.query_params.get('no_page') == 'true':
             total = qs.count()
-            rows = [
-                kardex_svc.summary_row(i, with_untracked=with_untracked)
-                for i in qs[:kardex_svc.MAX_UNPAGINATED_ROWS]
-            ]
+            rows = kardex_svc.summary_rows(
+                qs[:kardex_svc.MAX_UNPAGINATED_ROWS], warehouses=f['warehouse'],
+                with_untracked=with_untracked, with_location=show_location,
+                date_from=f['date_from'], date_to=f['date_to'],
+            )
             meta['truncated'] = total > kardex_svc.MAX_UNPAGINATED_ROWS
             return _no_store(Response({
                 'count': total, 'next': None, 'previous': None,
@@ -698,9 +852,11 @@ class InventoryViewSet(RejectNulQueryParamsMixin, viewsets.ModelViewSet):
             }))
 
         page = self.paginate_queryset(qs)
-        response = self.get_paginated_response(
-            [kardex_svc.summary_row(i, with_untracked=with_untracked) for i in page]
-        )
+        response = self.get_paginated_response(kardex_svc.summary_rows(
+            page, warehouses=f['warehouse'],
+            with_untracked=with_untracked, with_location=show_location,
+            date_from=f['date_from'], date_to=f['date_to'],
+        ))
         response.data['meta'] = meta
         return _no_store(response)
 
@@ -714,15 +870,19 @@ class InventoryViewSet(RejectNulQueryParamsMixin, viewsets.ModelViewSet):
         qs, base, f = self._summary_queryset(request)
         movements_qs = None
         if request.query_params.get('include_movements') == 'true':
-            movements_qs = InventoryMovement.objects.filter(inventory_id__in=base.values('pk'))
-            if f['warehouse']:
-                movements_qs = movements_qs.filter(warehouse=f['warehouse'])
+            movements_qs = access.scope_queryset(
+                InventoryMovement.objects.filter(inventory_id__in=base.values('pk')),
+                request.user, self._selected_warehouse(), 'warehouse_obj',
+            )
             if f['date_from']:
                 movements_qs = movements_qs.filter(movement_date__gte=f['date_from'])
             if f['date_to']:
                 movements_qs = movements_qs.filter(movement_date__lte=f['date_to'])
 
-        wb = exports_svc.build_summary_workbook(qs, movements_qs=movements_qs, date_from=f['date_from'])
+        wb = exports_svc.build_summary_workbook(
+            qs, movements_qs=movements_qs, date_from=f['date_from'], date_to=f['date_to'],
+            with_location=self._show_locations(), warehouses=f['warehouse'],
+        )
 
         filename = f'RESUMEN_MOVIMIENTO_{timezone.localdate().isoformat()}.xlsx'
         response = HttpResponse(content_type=XLSX_CONTENT_TYPE)
@@ -746,10 +906,7 @@ class InventoryViewSet(RejectNulQueryParamsMixin, viewsets.ModelViewSet):
     @action(detail=False, methods=['get'], url_path='export')
     def export_excel(self, request):
         """Export the current filtered inventory list as an xlsx file."""
-        qs = self._apply_inventory_filters(
-            Inventory.objects.prefetch_related('stocks').all(),
-            request.query_params,
-        )
+        qs = self._apply_inventory_filters(self.get_queryset(), request.query_params)
         # SYSPCC-013 FIX 2: cap the export at MAX_EXPORT_ROWS — truncate with
         # a visible warning row rather than building an unbounded workbook.
         qs, was_truncated = truncate_for_export(qs)
@@ -760,8 +917,11 @@ class InventoryViewSet(RejectNulQueryParamsMixin, viewsets.ModelViewSet):
 
         headers = [
             'Código', 'Descripción', 'Unidad', 'Categoría', 'Tipo',
-            'Marca', 'Modelo', 'Ubicación', 'Stock total', 'Stock mínimo',
+            'Marca', 'Modelo', 'Ubicación', 'Stock total', 'Stock mínimo', 'Almacén',
+            'Ubicación en obra',
         ]
+        source = self._location_source()
+        warehouse_label = warehouse_labels.scope_label(self._read_scope())
         if was_truncated:
             ws.append([exports_svc.TRUNCATED_EXPORT_WARNING])
         ws.append(headers)
@@ -773,6 +933,14 @@ class InventoryViewSet(RejectNulQueryParamsMixin, viewsets.ModelViewSet):
 
         for item in qs:
             total = float(sum(s.quantity for s in item.stocks.all()))
+            in_store = source == site_locations_svc.SOURCE_SITE
+            location = site_locations_svc.shown_location(
+                source, item,
+                site_text=(
+                    site_locations_svc.first_site_location(item.stocks.all()) if in_store else ''
+                ),
+                show_central=self._show_locations(),
+            )
             ws.append([
                 sanitize_excel_value(v) for v in [
                     item.product_code,
@@ -782,10 +950,11 @@ class InventoryViewSet(RejectNulQueryParamsMixin, viewsets.ModelViewSet):
                     item.get_item_type_display(),
                     item.brand,
                     item.model_name,
-                    # 'PISO 2' for floor-only items; legacy free text is kept as it was typed.
-                    item.location_display or item.location,
+                    '' if in_store else location,      # the Central's column
                     total,
                     float(item.min_stock),
+                    warehouse_label,
+                    location if in_store else '',
                 ]
             ])
 
@@ -801,7 +970,7 @@ class InventoryViewSet(RejectNulQueryParamsMixin, viewsets.ModelViewSet):
 # Movement ViewSet
 # ---------------------------------------------------------------------------
 
-class MovementViewSet(RejectNulQueryParamsMixin, viewsets.ReadOnlyModelViewSet):
+class MovementViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets.ReadOnlyModelViewSet):
     """
     List/retrieve movements plus POST actions for entry and exit.
     Write actions (entry, exit) require warehouse role.
@@ -812,11 +981,20 @@ class MovementViewSet(RejectNulQueryParamsMixin, viewsets.ReadOnlyModelViewSet):
     pagination_class = WarehousePagination
     queryset = InventoryMovement.objects.select_related(
         'inventory', 'registered_by', 'requested_by', 'authorized_by', 'project',
-        'destination_personal', 'group',
+        'destination_personal', 'group', 'warehouse_obj',
     ).all()
 
     def get_queryset(self):
-        return super().get_queryset().order_by(*MOVEMENT_LIST_ORDERING)
+        # Every read (list, detail, vale, PDF, export) starts here: out of scope is a 404.
+        return access.scope_queryset(
+            super().get_queryset(), self.request.user, self._selected_warehouse(), 'warehouse_obj',
+        ).order_by(*MOVEMENT_LIST_ORDERING)
+
+    def _group_queryset(self):
+        return access.scope_queryset(
+            MovementGroup.objects.select_related('warehouse_obj'),
+            self.request.user, self._selected_warehouse(), 'warehouse_obj',
+        )
 
     def get_throttles(self):
         throttles = super().get_throttles()
@@ -836,7 +1014,6 @@ class MovementViewSet(RejectNulQueryParamsMixin, viewsets.ReadOnlyModelViewSet):
     def _apply_movement_filters(self, qs, params):
         """Apply common query filters to a movement queryset."""
         movement_type = params.get('movement_type')
-        warehouse = params.get('warehouse')
         search = params.get('search')
         date_from, date_to = _parse_date_range(params)
         supplier = params.get('supplier')
@@ -846,8 +1023,10 @@ class MovementViewSet(RejectNulQueryParamsMixin, viewsets.ReadOnlyModelViewSet):
 
         if movement_type:
             qs = qs.filter(movement_type=movement_type)
-        if warehouse:
-            qs = qs.filter(warehouse=warehouse)
+        # SYSPCC-047: only the movements of transfers between warehouses. TRANSFER (the movement
+        # type) is something else and nothing creates it.
+        if params.get('transfers') == 'true':
+            qs = qs.filter(group_id__in=transfer_links_svc.transfer_group_ids())
         if search:
             qs = qs.filter(
                 Q(movement_number__icontains=search) |
@@ -893,6 +1072,7 @@ class MovementViewSet(RejectNulQueryParamsMixin, viewsets.ReadOnlyModelViewSet):
             qs = (
                 qs.filter(destination_personal__isnull=True)
                 .exclude(destination_detail='').exclude(destination_detail__iexact=NO_DESTINATION_LABEL)
+                .exclude(destination_type=MovementDestinationChoices.WAREHOUSE)
             )
         if params.get('no_destination') == 'true':
             qs = qs.filter(movement_type='EXIT', destination_detail__iexact=NO_DESTINATION_LABEL)
@@ -928,12 +1108,12 @@ class MovementViewSet(RejectNulQueryParamsMixin, viewsets.ReadOnlyModelViewSet):
         serializer = EntryCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         d = serializer.validated_data
-        _enforce_movement_scope(request, d['warehouse'])
+        warehouse = _write_warehouse(request, d.get('warehouse'))
         try:
             movement = warehouse_svc.register_entry(
                 inventory=d['inventory'],
                 quantity=d['quantity'],
-                warehouse=d['warehouse'],
+                warehouse=warehouse,
                 project_id=d.get('project'),
                 source_type=d['source_type'],
                 supplier_name=d.get('supplier_name', ''),
@@ -941,6 +1121,7 @@ class MovementViewSet(RejectNulQueryParamsMixin, viewsets.ReadOnlyModelViewSet):
                 notes=d.get('notes', ''),
                 registered_by=request.user,
                 tag=d.get('tag', ''),
+                location=d.get('location', ''),
                 **document_kwargs(d),
             )
             return Response(
@@ -967,21 +1148,23 @@ class MovementViewSet(RejectNulQueryParamsMixin, viewsets.ReadOnlyModelViewSet):
         serializer = ExitCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         d = serializer.validated_data
-        _enforce_movement_scope(
-            request, d['warehouse'], destination_type=d['destination_type'],
+        if d['destination_type'] == MovementDestinationChoices.WAREHOUSE:
+            raise access.UseTransferEndpoint()
+        warehouse = _write_warehouse(
+            request, d.get('warehouse'), destination_type=d['destination_type'],
             personal=d.get('destination_personal'),
         )
         if (
             d.get('voucher_number')
             and not d.get('allow_duplicate_voucher')
-            and warehouse_svc.find_duplicate_voucher(d['warehouse'], d['voucher_number'])
+            and warehouse_svc.find_duplicate_voucher(warehouse, d['voucher_number'])
         ):
             return _voucher_exists_response()
         try:
             movement = warehouse_svc.register_exit(
                 inventory=d['inventory'],
                 quantity=d['quantity'],
-                warehouse=d['warehouse'],
+                warehouse=warehouse,
                 project_id=d.get('project'),
                 destination_type=d['destination_type'],
                 destination_detail=d.get('destination_detail', ''),
@@ -1015,7 +1198,7 @@ class MovementViewSet(RejectNulQueryParamsMixin, viewsets.ReadOnlyModelViewSet):
         serializer = BatchEntryCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         d = serializer.validated_data
-        _enforce_movement_scope(request, d['warehouse'])
+        warehouse = _write_warehouse(request, d.get('warehouse'))
 
         items_data = [
             {
@@ -1024,6 +1207,7 @@ class MovementViewSet(RejectNulQueryParamsMixin, viewsets.ReadOnlyModelViewSet):
                 'line': idx,
                 'tag': item.get('tag', ''),
                 'notes': item.get('notes', ''),
+                'location': item.get('location', ''),
             }
             for idx, item in enumerate(d['items'], start=1)
         ]
@@ -1031,7 +1215,7 @@ class MovementViewSet(RejectNulQueryParamsMixin, viewsets.ReadOnlyModelViewSet):
         try:
             group = warehouse_svc.register_entry_batch(
                 items_data=items_data,
-                warehouse=d['warehouse'],
+                warehouse=warehouse,
                 project_id=d.get('project'),
                 source_type=d['source_type'],
                 supplier_name=d.get('supplier_name', ''),
@@ -1075,14 +1259,16 @@ class MovementViewSet(RejectNulQueryParamsMixin, viewsets.ReadOnlyModelViewSet):
         serializer = BatchExitCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         d = serializer.validated_data
-        _enforce_movement_scope(
-            request, d['warehouse'], destination_type=d['destination_type'],
+        if d['destination_type'] == MovementDestinationChoices.WAREHOUSE:
+            raise access.UseTransferEndpoint()
+        warehouse = _write_warehouse(
+            request, d.get('warehouse'), destination_type=d['destination_type'],
             personal=d.get('destination_personal'),
         )
         if (
             d.get('voucher_number')
             and not d.get('allow_duplicate_voucher')
-            and warehouse_svc.find_duplicate_voucher(d['warehouse'], d['voucher_number'])
+            and warehouse_svc.find_duplicate_voucher(warehouse, d['voucher_number'])
         ):
             return _voucher_exists_response()
 
@@ -1099,7 +1285,7 @@ class MovementViewSet(RejectNulQueryParamsMixin, viewsets.ReadOnlyModelViewSet):
         try:
             group = warehouse_svc.register_exit_batch(
                 items_data=items_data,
-                warehouse=d['warehouse'],
+                warehouse=warehouse,
                 project_id=d.get('project'),
                 destination_type=d['destination_type'],
                 destination_detail=d.get('destination_detail', ''),
@@ -1152,9 +1338,8 @@ class MovementViewSet(RejectNulQueryParamsMixin, viewsets.ReadOnlyModelViewSet):
         serializer.is_valid(raise_exception=True)
         d = serializer.validated_data
 
-        # SITE_WAREHOUSE operates only the site warehouse; CENTRAL_WAREHOUSE any. Same rule as
-        # batch-exit with an EMPLOYEE/TRANSFER_OUT destination (one helper, no side door).
-        _enforce_movement_scope(request, d['warehouse'], destination_type='EMPLOYEE')
+        # Same rule as batch-exit with an EMPLOYEE/TRANSFER_OUT destination (one helper, no side door).
+        warehouse = _write_warehouse(request, d.get('warehouse'), destination_type='EMPLOYEE')
 
         recipient = d['recipient']
         try:
@@ -1164,7 +1349,7 @@ class MovementViewSet(RejectNulQueryParamsMixin, viewsets.ReadOnlyModelViewSet):
                      'notes': it.get('notes', '')}
                     for it in d['items']
                 ],
-                warehouse=d['warehouse'],
+                warehouse=warehouse,
                 voucher_number=d['voucher_number'],
                 movement_date=d['movement_date'],
                 registered_by=request.user,
@@ -1213,9 +1398,11 @@ class MovementViewSet(RejectNulQueryParamsMixin, viewsets.ReadOnlyModelViewSet):
             details = set()
             for model in (InventoryMovement, MovementGroup):
                 candidates = (
-                    model.objects.filter(destination_personal__isnull=True)
+                    access.scope_queryset(model.objects.all(), request.user, field='warehouse_obj')
+                    .filter(destination_personal__isnull=True)
                     .exclude(destination_detail='')
                     .exclude(destination_detail__iexact=NO_DESTINATION_LABEL)
+                    .exclude(destination_type=MovementDestinationChoices.WAREHOUSE)
                     .values_list('destination_detail', flat=True)
                     .distinct()
                 )
@@ -1225,12 +1412,16 @@ class MovementViewSet(RejectNulQueryParamsMixin, viewsets.ReadOnlyModelViewSet):
             detail_list = sorted(details)
             for i in range(0, len(detail_list), 500):  # stay under SQLite's variable cap
                 chunk = detail_list[i:i + 500]
-                linked_movements += InventoryMovement.objects.filter(
+                linked_movements += access.scope_queryset(
+                    InventoryMovement.objects.all(), request.user, field='warehouse_obj',
+                ).filter(
                     destination_personal__isnull=True, destination_detail__in=chunk,
-                ).update(destination_personal=personal)
-                linked_groups += MovementGroup.objects.filter(
+                ).exclude(destination_type=MovementDestinationChoices.WAREHOUSE).update(destination_personal=personal)
+                linked_groups += access.scope_queryset(
+                    MovementGroup.objects.all(), request.user, field='warehouse_obj',
+                ).filter(
                     destination_personal__isnull=True, destination_detail__in=chunk,
-                ).update(destination_personal=personal)
+                ).exclude(destination_type=MovementDestinationChoices.WAREHOUSE).update(destination_personal=personal)
 
         logger.info(
             'warehouse.link_personal',
@@ -1252,18 +1443,22 @@ class MovementViewSet(RejectNulQueryParamsMixin, viewsets.ReadOnlyModelViewSet):
         so the frontend can render a multi-item vale.
         """
         movement = self.get_object()
+        line = MovementListSerializer(movement).data
 
         # Shared fields
         data = {
             'movement_number': movement.movement_number,
             'movement_type': movement.movement_type,
-            'movement_type_display': movement.get_movement_type_display(),
+            'movement_type_display': line['movement_type_display'],
+            'transfer': line['transfer'],
             'date': movement.created_at.strftime('%d/%m/%Y %H:%M'),
             'movement_date': movement.movement_date.isoformat() if movement.movement_date else None,
             'voucher_number': movement.voucher_number,
             # SYSPCC-041: automatic guide of the vale (null for entries and history)
             'internal_guide_number': movement.group.internal_guide_number if movement.group_id else None,
-            'warehouse': movement.get_warehouse_display(),
+            'warehouse': line['warehouse'],
+            'warehouse_code': movement.warehouse,
+            'warehouse_display': movement.get_warehouse_display(),
             'project': movement.project.name if movement.project else '',
             'project_code': movement.project.code if movement.project else '',
             'destination_type': movement.destination_type,
@@ -1324,11 +1519,11 @@ class MovementViewSet(RejectNulQueryParamsMixin, viewsets.ReadOnlyModelViewSet):
         """Return full voucher data for a MovementGroup (multi-item)."""
         try:
             group = (
-                MovementGroup.objects
+                self._group_queryset()
                 .select_related('registered_by', 'project', 'destination_personal')
                 .prefetch_related(Prefetch('movements', queryset=InventoryMovement.objects.select_related(
                     'inventory', 'registered_by', 'requested_by', 'authorized_by', 'project',
-                    'destination_personal',
+                    'destination_personal', 'warehouse_obj',
                 )))
                 .get(pk=group_pk)
             )
@@ -1348,7 +1543,7 @@ class MovementViewSet(RejectNulQueryParamsMixin, viewsets.ReadOnlyModelViewSet):
         """Generate and stream the multi-item PDF for a MovementGroup."""
         try:
             group = (
-                MovementGroup.objects
+                self._group_queryset()
                 .select_related('registered_by', 'project')
                 .prefetch_related('movements__inventory')
                 .get(pk=group_pk)
@@ -1381,17 +1576,14 @@ class MovementViewSet(RejectNulQueryParamsMixin, viewsets.ReadOnlyModelViewSet):
     @action(detail=False, methods=['get'], url_path='export')
     def export_excel(self, request):
         """Export the current filtered movement list as an xlsx file."""
-        qs = self._apply_movement_filters(
-            InventoryMovement.objects.select_related(
-                'inventory', 'registered_by', 'project'
-            ).order_by(*MOVEMENT_LIST_ORDERING),
-            request.query_params,
-        )
+        qs = self._apply_movement_filters(self.get_queryset(), request.query_params)
         # SYSPCC-013 FIX 2: cap the export at MAX_EXPORT_ROWS — truncate with
         # a visible warning row rather than building an unbounded workbook.
         if request.query_params.get('layout') == 'excel_pcc':
             # SYSPCC-025: INGRESOS / EGRESOS sheets with the real workbook's columns.
-            wb = exports_svc.build_movements_workbook(qs)
+            wb = exports_svc.build_movements_workbook(
+                qs, with_location=access.has_central_access(request.user),
+            )
             response = HttpResponse(content_type=XLSX_CONTENT_TYPE)
             response['Content-Disposition'] = 'attachment; filename="movimientos_excel_pcc.xlsx"'
             wb.save(response)
@@ -1407,6 +1599,7 @@ class MovementViewSet(RejectNulQueryParamsMixin, viewsets.ReadOnlyModelViewSet):
         ws = wb.active
         ws.title = 'Movimientos'
 
+        legacy_warehouses: dict = {}
         headers = [
             'N° de movimiento', 'Tipo', 'Fecha', 'Código', 'Descripción',
             'Cantidad', 'Unidad', 'Almacén', 'Proveedor/Destino', 'Registrado por',
@@ -1419,18 +1612,24 @@ class MovementViewSet(RejectNulQueryParamsMixin, viewsets.ReadOnlyModelViewSet):
         for cell in ws[2 if was_truncated else 1]:
             cell.font = bold
 
+        qs = list(qs)
+        links = transfer_links_svc.links_for_groups(mv.group_id for mv in qs)
         for mv in qs:
+            link = links.get(mv.group_id)
             provider_dest = mv.supplier_name or mv.destination_detail or ''
+            if link:
+                sent = link.kind == transfer_links_svc.SENT
+                provider_dest = link.counterpart.name if sent else link.direction
             ws.append([
                 sanitize_excel_value(v) for v in [
                     mv.movement_number,
-                    mv.get_movement_type_display(),
+                    f'{link.label} {link.transfer.transfer_number}' if link else mv.get_movement_type_display(),
                     operational_date_label(mv.movement_date),
                     mv.inventory.product_code,
                     mv.inventory.description,
                     float(mv.quantity),
                     mv.inventory.unit,
-                    mv.get_warehouse_display(),
+                    warehouse_labels.warehouse_name(mv, legacy_warehouses),
                     provider_dest,
                     mv.registered_by.get_full_name() if mv.registered_by else '',
                 ]
@@ -1801,6 +2000,7 @@ class PendingRequestsViewSet(RejectNulQueryParamsMixin, viewsets.ViewSet):
         from apps.core.enums import RQFlowChoices
         from apps.warehouse.services.rq_deliverable import list_deliverable_requests
 
+        access.require_central_value(request.query_params.get('warehouse'))   # RQs leave the Central
         flow = request.query_params.get('flow', '').strip()
         if flow and flow not in RQFlowChoices.values:
             raise drf_serializers.ValidationError({'flow': 'Flujo no válido.'})

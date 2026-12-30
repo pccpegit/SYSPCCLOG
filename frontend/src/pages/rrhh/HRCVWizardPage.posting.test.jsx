@@ -111,7 +111,8 @@ describe('Paso 1 — entrada', () => {
     expect(screen.getByLabelText('Requisito 1')).toHaveValue('Ingeniero civil colegiado');
     expect(screen.getAllByRole('checkbox')[0]).toBeChecked();
     // foco en el h2 y anuncio "N requisitos propuestos."
-    expect(screen.getByRole('heading', { name: 'Revisa los requisitos' })).toHaveFocus();
+    // el foco lo pone un efecto posterior al pintado: se espera
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Revisa los requisitos' })).toHaveFocus());
     expect(screen.getByText('2 requisitos propuestos.')).toBeInTheDocument();
   });
 
@@ -267,7 +268,11 @@ describe('Paso 1 — revisión y autoguardado', () => {
   async function review(extra = {}) {
     hrApi.getCVAnalysis.mockResolvedValue({ data: draft({ has_posting: true }) });
     renderWizard(withProposal({ proposal: proposal(extra) }));
-    return screen.findByRole('heading', { name: 'Revisa los requisitos' });
+    const heading = await screen.findByRole('heading', { name: 'Revisa los requisitos' });
+    // The step focuses its heading in an effect that can run after the heading is on screen. A
+    // test that starts editing before it gets its field blurred, which saves at once.
+    await waitFor(() => expect(heading).toHaveFocus());
+    return heading;
   }
 
   it('autoguarda 1,5 s después de editar y muestra Guardando… → Guardado', async () => {

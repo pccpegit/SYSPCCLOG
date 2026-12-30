@@ -345,3 +345,39 @@ describe('ItemFormModal — rótulos en español', () => {
     expect(screen.queryByLabelText(/order number/i)).not.toBeInTheDocument();
   });
 });
+
+describe('ItemFormModal — catálogo sin permiso (SYSPCC-045)', () => {
+  it('CATALOG_FORBIDDEN se explica en español y recarga el alcance', async () => {
+    const reload = vi.fn();
+    api.patchInventoryItem.mockRejectedValue({ response: { status: 403, data: { code: 'CATALOG_FORBIDDEN' } } });
+    renderWithProviders(
+      <ItemFormModal item={exactItem({ id: 5 })} onClose={vi.fn()} onSaved={vi.fn()} />,
+      { warehouse: { reload } },
+    );
+    await userEvent.setup().click(save());
+    expect(await screen.findByRole('alert')).toHaveTextContent('Solo Almacén Central y Logística pueden editar o eliminar ítems');
+    expect(reload).toHaveBeenCalled();
+  });
+
+  it('muestra la explicación del servidor, no la genérica', async () => {
+    const detail = 'El stock mínimo lo define el Almacén Central. Créelo sin ese dato.';
+    api.createInventoryItem.mockRejectedValue({ response: { status: 403, data: { code: 'CATALOG_FORBIDDEN', detail } } });
+    const { user } = setup();
+    await fillNew(user);
+    await user.click(save());
+    expect(await screen.findByRole('alert')).toHaveTextContent(detail);
+  });
+
+  it('sin permiso, el alta no muestra ni envía el stock mínimo', async () => {
+    renderWithProviders(
+      <ItemFormModal categories={['EPP']} onClose={vi.fn()} onSaved={vi.fn()} />,
+      { warehouse: { canManageCatalog: false } },
+    );
+    const user = userEvent.setup();
+    expect(screen.queryByLabelText(/stock mínimo/i)).not.toBeInTheDocument();
+    await fillNew(user);
+    await user.click(save());
+    await waitFor(() => expect(api.createInventoryItem).toHaveBeenCalledTimes(1));
+    expect(api.createInventoryItem.mock.calls[0][0]).not.toHaveProperty('min_stock');
+  });
+});

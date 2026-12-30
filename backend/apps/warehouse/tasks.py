@@ -49,7 +49,7 @@ def upload_group_pdf_task(self, group_id: int):
     try:
         group = (
             MovementGroup.objects
-            .select_related('registered_by', 'project')
+            .select_related('registered_by', 'project', 'warehouse_obj')
             .prefetch_related('movements', 'movements__inventory')
             .get(pk=group_id)
         )
@@ -102,21 +102,24 @@ def upload_group_pdf_task(self, group_id: int):
 def check_low_stock_alerts():
     """
     Scan all inventory items and send an email alert for items whose
-    aggregated stock is at or below their minimum threshold.
+    Central stock is at or below their minimum threshold (minimum stock is a
+    Central alert, SYSPCC-045).
     Runs daily at 7:30 AM via django-celery-beat.
     """
     from apps.warehouse.models import Inventory
+    from apps.warehouse.services.scope import central_pool_q
     from django.conf import settings
     from django.core.mail import send_mail
     from django.db.models import Sum, DecimalField, Value, F
     from django.db.models.functions import Coalesce
     from django.utils import timezone
+    from django.utils.html import escape
 
     items = list(
         Inventory.objects
         .annotate(
             total_stock=Coalesce(
-                Sum('stocks__quantity'),
+                Sum('stocks__quantity', filter=central_pool_q('stocks__')),
                 Value(0),
                 output_field=DecimalField(),
             )
@@ -153,9 +156,9 @@ def check_low_stock_alerts():
         status = 'AGOTADO' if stock == 0 else 'BAJO'
         rows_html += f'''
         <tr>
-            <td style="padding:10px 12px;border-bottom:1px solid #f3f4f6;font-family:monospace;font-size:12px;color:#6b7280;">{item.product_code}</td>
-            <td style="padding:10px 12px;border-bottom:1px solid #f3f4f6;font-size:13px;color:#1f2937;">{item.description}</td>
-            <td style="padding:10px 12px;border-bottom:1px solid #f3f4f6;text-align:center;font-size:12px;color:#6b7280;">{item.unit}</td>
+            <td style="padding:10px 12px;border-bottom:1px solid #f3f4f6;font-family:monospace;font-size:12px;color:#6b7280;">{escape(item.product_code)}</td>
+            <td style="padding:10px 12px;border-bottom:1px solid #f3f4f6;font-size:13px;color:#1f2937;">{escape(item.description)}</td>
+            <td style="padding:10px 12px;border-bottom:1px solid #f3f4f6;text-align:center;font-size:12px;color:#6b7280;">{escape(item.unit)}</td>
             <td style="padding:10px 12px;border-bottom:1px solid #f3f4f6;text-align:right;font-weight:700;color:{color};font-size:14px;">{stock:,.1f}</td>
             <td style="padding:10px 12px;border-bottom:1px solid #f3f4f6;text-align:right;font-size:13px;color:#6b7280;">{min_s:,.1f}</td>
             <td style="padding:10px 12px;border-bottom:1px solid #f3f4f6;text-align:right;font-size:13px;color:#dc2626;font-weight:600;">-{deficit:,.1f}</td>

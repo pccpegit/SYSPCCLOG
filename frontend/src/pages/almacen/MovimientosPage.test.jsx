@@ -91,9 +91,9 @@ describe('MovimientosPage', () => {
     await user.click(screen.getByRole('checkbox', { name: /sin n° de vale/i }));
 
     await user.click(screen.getByRole('button', { name: /^exportar$/i }));
-    await waitFor(() => expect(api.exportMovements).toHaveBeenLastCalledWith({ no_voucher: 'true' }));
+    await waitFor(() => expect(api.exportMovements).toHaveBeenLastCalledWith({ no_voucher: 'true' }, 1));
     await user.click(screen.getByRole('button', { name: /formato de su libro/i }));
-    await waitFor(() => expect(api.exportMovements).toHaveBeenLastCalledWith({ no_voucher: 'true', layout: 'excel_pcc' }));
+    await waitFor(() => expect(api.exportMovements).toHaveBeenLastCalledWith({ no_voucher: 'true', layout: 'excel_pcc' }, 1));
   });
 
   it('estado vacío con filtros, error con reintento y rango invertido', async () => {
@@ -162,8 +162,7 @@ describe('MovimientosPage — descripciones completas y filtros no solo por colo
     expect(egresos.className).toMatch(/ring-2/);
     expect(within(group).getByRole('button', { name: 'Todos' }).querySelector('svg')).toBeNull();
 
-    const warehouses = screen.getByRole('group', { name: 'Almacén' });
-    await user.click(within(warehouses).getByRole('button', { name: 'Central' }));
-    expect(within(warehouses).getByRole('button', { name: 'Central' }).querySelector('svg')).not.toBeNull();
+    // SYSPCC-045: el almacén se elige en la cabecera del módulo, no con botones de esta pantalla.
+    expect(screen.queryByRole('group', { name: 'Almacén' })).not.toBeInTheDocument();
   });
 });

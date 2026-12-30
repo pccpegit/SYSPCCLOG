@@ -63,6 +63,10 @@ REST_FRAMEWORK_THROTTLE_RATES = {
     'warehouse_delivery': '60/min',
     # SYSPCC-041 (salidas libres del almacén: batch-exit, exit, epp-delivery)
     'warehouse_exit': '30/min',
+    # SYSPCC-046 (ubicación libre en almacenes de obra)
+    'warehouse_location': '120/min',
+    # SYSPCC-047 (traslados: crear, recibir, anular, conciliar)
+    'warehouse_transfer': '30/min',
     # SYSPCC-030 (Master de RQ: descarga en Excel)
     'rq_master_export': '10/min',
 }

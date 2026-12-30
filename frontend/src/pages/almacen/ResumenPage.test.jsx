@@ -121,7 +121,7 @@ describe('ResumenPage', () => {
     await user.click(screen.getByRole('checkbox', { name: /incluir hojas ingresos y egresos/i }));
     await user.click(screen.getByRole('button', { name: /exportar a excel/i }));
 
-    await waitFor(() => expect(api.exportMovementSummary).toHaveBeenCalledWith({ date_from: '2026-10-01', include_movements: 'true' }));
+    await waitFor(() => expect(api.exportMovementSummary).toHaveBeenCalledWith({ date_from: '2026-10-01', include_movements: 'true' }, 1));
     await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalled());
   });
 

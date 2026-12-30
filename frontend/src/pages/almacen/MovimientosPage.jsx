@@ -2,11 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowLeftRight, Check, ChevronDown, Download, FileSpreadsheet, Filter, Loader2, Printer, Search } from 'lucide-react';
 import { exportMovements, getMovements } from '../../api/almacen';
+import { useActiveWarehouse, useWarehouseErrors } from '../../context/useActiveWarehouse';
+import { ScopeNote } from '../../components/almacen/scope';
 import useFileDownload from '../../hooks/useFileDownload';
 import useFilterAnnouncer from '../../hooks/useFilterAnnouncer';
-import { MOVEMENT_CONFIG, WAREHOUSE_LABELS } from '../../data/almacenConstants';
-import { formatISODate, formatQty } from '../../utils/almacen';
+import { MOVEMENT_CONFIG } from '../../data/almacenConstants';
+import { formatISODate, formatQty, warehouseName } from '../../utils/almacen';
 import { VoucherCell } from '../../components/almacen/chips';
+import MovementTransferNote from '../../components/almacen/transfers/MovementTransferNote';
+import { movementTransfer } from '../../utils/transfers';
 import { Card, Chip, EmptyBlock, ErrorBlock, LoadingBlock, PageHeader, Pagination } from '../../components/almacen/ui';
 import { btnSecondary, inputCls, thCls } from '../../components/almacen/uiStyles';
 
@@ -21,41 +25,33 @@ const MOVEMENT_TYPES = [
   { value: 'ADJUSTMENT', label: 'Ajustes' },
 ];
 
-const WAREHOUSE_FILTERS = [
-  { value: '', label: 'Todos' },
-  { value: 'CENTRAL', label: 'Central' },
-  { value: 'SITE', label: 'Obra' },
-  { value: 'OFFICE', label: 'Oficina' },
-];
-
 // El filtro activo se distingue por icono ✓, anillo y negrita, no solo por el color.
-const pillCls = (active, tone = 'emerald') => `inline-flex items-center gap-1.5 min-h-9 px-3 py-2 rounded-xl text-xs border transition-all duration-150 whitespace-nowrap font-display ${
+const pillCls = (active) => `inline-flex items-center gap-1.5 min-h-9 px-3 py-2 rounded-xl text-xs border transition-all duration-150 whitespace-nowrap font-display ${
   active
-    ? (tone === 'blue'
-      ? 'font-bold ring-2 ring-blue-400 bg-blue-50 border-blue-400 text-blue-700 dark:bg-blue-500/10 dark:border-blue-500/50 dark:ring-blue-500/50 dark:text-blue-300'
-      : 'font-bold ring-2 ring-emerald-400 bg-emerald-50 border-emerald-400 text-emerald-700 dark:bg-emerald-500/10 dark:border-emerald-500/50 dark:ring-emerald-500/50 dark:text-emerald-300')
+    ? 'font-bold ring-2 ring-emerald-400 bg-emerald-50 border-emerald-400 text-emerald-700 dark:bg-emerald-500/10 dark:border-emerald-500/50 dark:ring-emerald-500/50 dark:text-emerald-300'
     : 'font-semibold bg-gray-50 border-gray-200 text-gray-600 hover:bg-gray-100'
 }`;
 
-function MovTypeBadge({ type }) {
+function MovTypeBadge({ type, label }) {
   const cfg = MOVEMENT_CONFIG[type] ?? { label: type, bg: 'bg-gray-50', text: 'text-gray-600', ring: 'ring-gray-100' };
   const Icon = cfg.icon;
   return (
     <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold ${cfg.bg} ${cfg.text} ring-1 ${cfg.ring}`}>
       {Icon && <Icon size={12} aria-hidden="true" />}
-      {cfg.label}
+      {label ?? cfg.label}
     </span>
   );
 }
 
 export default function MovimientosPage() {
   const download = useFileDownload();
+  const { activeId, isAll } = useActiveWarehouse();
+  const { check, describeDownload } = useWarehouseErrors();
   const [searchParams] = useSearchParams();
   const [state, setState] = useState({ status: 'loading', rows: [], total: 0 });
   const [page, setPage] = useState(1);
 
   const [movType, setMovType] = useState('');
-  const [warehouse, setWarehouse] = useState('');
   const [search, setSearch] = useState('');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
@@ -75,8 +71,9 @@ export default function MovimientosPage() {
 
   const filterParams = useCallback(() => {
     const params = {};
-    if (movType) params.movement_type = movType;
-    if (warehouse) params.warehouse = warehouse;
+    // «Traslados» no es un tipo de movimiento: son los egresos e ingresos ligados a un traslado.
+    if (movType === 'TRANSFER') params.transfers = 'true';
+    else if (movType) params.movement_type = movType;
     if (search) params.search = search;
     if (dateFrom) params.date_from = dateFrom;
     if (dateTo) params.date_to = dateTo;
@@ -88,7 +85,7 @@ export default function MovimientosPage() {
     if (qtyMin) params.qty_min = qtyMin;
     if (qtyMax) params.qty_max = qtyMax;
     return params;
-  }, [movType, warehouse, search, dateFrom, dateTo, noVoucher, undated, voucher, destination, supplier, qtyMin, qtyMax]);
+  }, [movType, search, dateFrom, dateTo, noVoucher, undated, voucher, destination, supplier, qtyMin, qtyMax]);
 
   const filterKey = JSON.stringify(filterParams());
   const hasFilters = filterKey !== '{}';
@@ -101,15 +98,16 @@ export default function MovimientosPage() {
     const mine = ++seq.current;
     setState((prev) => ({ ...prev, status: prev.rows.length ? 'refreshing' : 'loading' }));
     try {
-      const res = await getMovements({ page, page_size: PAGE_SIZE, ...filterParams() });
+      const res = await getMovements({ page, page_size: PAGE_SIZE, ...filterParams() }, activeId);
       if (mine !== seq.current) return;
       const data = res.data?.results ?? res.data ?? [];
       const rows = Array.isArray(data) ? data : [];
       setState({ status: 'ready', rows, total: res.data?.count ?? rows.length });
-    } catch {
+    } catch (err) {
+      check(err);
       if (mine === seq.current) setState({ status: 'error', rows: [], total: 0 });
     }
-  }, [page, filterParams, rangeError]);
+  }, [page, filterParams, rangeError, activeId, check]);
 
   useEffect(() => {
     const timer = setTimeout(load, search || voucher || destination ? 400 : 0);
@@ -122,9 +120,9 @@ export default function MovimientosPage() {
   );
 
   const exportAs = (extra, fallback) => download.run(
-    () => exportMovements({ ...filterParams(), ...extra }),
+    () => exportMovements({ ...filterParams(), ...extra }, activeId),
     fallback,
-    'No se pudo exportar los movimientos. Intente nuevamente.',
+    (err) => describeDownload(err, 'No se pudo exportar los movimientos. Intente nuevamente.'),
   );
 
   return (
@@ -145,6 +143,8 @@ export default function MovimientosPage() {
           </>
         )}
       />
+
+      <ScopeNote />
 
       <Card className="p-4">
         <div className="flex flex-col gap-3">
@@ -178,20 +178,6 @@ export default function MovimientosPage() {
           </div>
 
           <div className="flex flex-col lg:flex-row gap-3 lg:items-end">
-            <div role="group" aria-label="Almacén" className="flex gap-1.5 flex-wrap">
-              {WAREHOUSE_FILTERS.map((w) => (
-                <button
-                  key={w.value}
-                  type="button"
-                  aria-pressed={warehouse === w.value}
-                  onClick={() => change(setWarehouse)(warehouse === w.value ? '' : w.value)}
-                  className={pillCls(warehouse === w.value, 'blue')}
-                >
-                  {warehouse === w.value && <Check size={13} strokeWidth={3} aria-hidden="true" />}
-                  {w.label}
-                </button>
-              ))}
-            </div>
             <div className="flex gap-3 lg:ml-auto flex-wrap items-end">
               <div>
                 <label htmlFor="mov-from" className="block text-xs font-semibold text-gray-600 mb-1">Desde</label>
@@ -281,12 +267,13 @@ export default function MovimientosPage() {
                   <th scope="col" className={`${thCls} hidden sm:table-cell`}>Und.</th>
                   <th scope="col" className={thCls}>N° de vale / guía</th>
                   <th scope="col" className={`${thCls} hidden lg:table-cell`}>Origen / Destino</th>
-                  <th scope="col" className={`${thCls} hidden xl:table-cell`}>Almacén</th>
+                  {isAll && <th scope="col" className={thCls}>Almacén</th>}
                   <th scope="col" className="px-3 py-3"><span className="sr-only">Vale</span></th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
                 {state.rows.map((mov) => {
+                  const transfer = movementTransfer(mov);
                   const counterparty = mov.movement_type === 'EXIT'
                     ? (mov.destination_personal_name || mov.destination_detail)
                     : (mov.supplier_name || mov.internal_transfer);
@@ -298,7 +285,10 @@ export default function MovimientosPage() {
                           : <Chip tone="amber">Fecha no registrada</Chip>}
                       </td>
                       <td className="px-4 py-3 font-mono text-xs text-gray-500 whitespace-nowrap">{mov.movement_number ?? mov.id}</td>
-                      <td className="px-4 py-3"><MovTypeBadge type={mov.movement_type} /></td>
+                      <td className="px-4 py-3">
+                        <MovTypeBadge type={mov.movement_type} label={transfer?.label} />
+                        {transfer && <MovementTransferNote transfer={transfer} />}
+                      </td>
                       <td className="px-4 py-3 font-mono text-xs text-gray-500 hidden md:table-cell whitespace-nowrap">{mov.inventory_code ?? '—'}</td>
                       <td className="px-4 py-3 text-gray-800 font-medium leading-snug min-w-[14rem]">
                         {/* Sin truncar: la talla («T: L») va al final y distingue ítems casi idénticos. */}
@@ -319,7 +309,7 @@ export default function MovimientosPage() {
                         <VoucherCell movement={mov} />
                       </td>
                       <td className="px-4 py-3 hidden lg:table-cell text-xs text-gray-600 min-w-[10rem]">{counterparty || '—'}</td>
-                      <td className="px-4 py-3 text-gray-500 hidden xl:table-cell whitespace-nowrap">{WAREHOUSE_LABELS[mov.warehouse] ?? mov.warehouse ?? '—'}</td>
+                      {isAll && <td className="px-4 py-3 text-gray-600 whitespace-nowrap">{warehouseName(mov) || '—'}</td>}
                       <td className="px-3 py-3 text-right">
                         {mov.movement_type === 'EXIT' && (
                           <Link

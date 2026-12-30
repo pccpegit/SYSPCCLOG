@@ -15,6 +15,9 @@ import SystemSelectPage    from './pages/auth/SystemSelectPage';
 // bundle needed to paint /login and the module selector stays small. Kept eager:
 // login, selector, the route guards and the providers. Shells are lazy too; each
 // shell wraps its <Outlet /> in <RouteOutlet /> (Suspense + ErrorBoundary).
+import { CentralOnly } from './components/almacen/scope';
+import { FLOOR_TRANSFER_ROLES, MANAGE_WAREHOUSE_ROLES } from './data/almacenRoles';
+
 const AppShell                   = lazy(() => import('./components/layout/AppShell'));
 const WarehouseShell             = lazy(() => import('./components/layout/WarehouseShell'));
 const AdminShell                 = lazy(() => import('./components/layout/AdminShell'));
@@ -55,6 +58,9 @@ const PickingPage                = lazy(() => import('./pages/almacen/PickingPag
 const ResumenPage                = lazy(() => import('./pages/almacen/ResumenPage'));
 const TransferenciaPage          = lazy(() => import('./pages/almacen/TransferenciaPage'));
 const ImportarPage               = lazy(() => import('./pages/almacen/ImportarPage'));
+const AlmacenesPage              = lazy(() => import('./pages/almacen/AlmacenesPage'));
+const TrasladosPage              = lazy(() => import('./pages/almacen/TrasladosPage'));
+const TrasladoDetallePage        = lazy(() => import('./pages/almacen/TrasladoDetallePage'));
 const DashboardPage              = lazy(() => import('./pages/dashboard/DashboardPage'));
 const RequestCreatePage          = lazy(() => import('./pages/requests/RequestCreatePage'));
 const RequestListPage            = lazy(() => import('./pages/requests/RequestListPage'));
@@ -204,14 +210,16 @@ export default function App() {
             <Route path="salida"              element={<SalidaPage />}        />
             <Route path="salida/:id/voucher"  element={<VoucherPrint />}      />
             <Route path="movimientos"         element={<MovimientosPage />}   />
-            <Route path="pendientes"          element={<PendientesPage />}    />
-            <Route path="pendientes/:id/picking" element={<PickingPage />}    />
+            <Route path="pendientes"          element={<CentralOnly feature="RQ Pendientes" allowSiteConsult><PendientesPage /></CentralOnly>}    />
+            <Route path="pendientes/:id/picking" element={<CentralOnly feature="Picking"><PickingPage /></CentralOnly>}    />
             <Route path="resumen"             element={<ResumenPage />}       />
+            <Route path="traslados"           element={<TrasladosPage />}     />
+            <Route path="traslados/:id"       element={<TrasladoDetallePage />} />
             <Route
               path="transferencia"
               element={
-                <RoleRoute requiredRoles={['CENTRAL_WAREHOUSE', 'SITE_WAREHOUSE']} redirectTo="/almacen">
-                  <TransferenciaPage />
+                <RoleRoute requiredRoles={FLOOR_TRANSFER_ROLES} redirectTo="/almacen">
+                  <CentralOnly feature="Transferencia interna"><TransferenciaPage /></CentralOnly>
                 </RoleRoute>
               }
             />
@@ -219,7 +227,15 @@ export default function App() {
               path="importar"
               element={
                 <RoleRoute requiredRoles={['CENTRAL_WAREHOUSE', 'LOGISTICS_CHIEF']} redirectTo="/almacen">
-                  <ImportarPage />
+                  <CentralOnly feature="Importar Excel"><ImportarPage /></CentralOnly>
+                </RoleRoute>
+              }
+            />
+            <Route
+              path="almacenes"
+              element={
+                <RoleRoute requiredRoles={MANAGE_WAREHOUSE_ROLES} redirectTo="/almacen">
+                  <AlmacenesPage />
                 </RoleRoute>
               }
             />

@@ -247,7 +247,8 @@ describe('Ficha del candidato — eliminar', () => {
     await u.click(screen.getByRole('button', { name: 'Eliminar CV' }));
     await waitFor(() => expect(hrApi.deleteCVItem).toHaveBeenCalledWith(5, 1));
     expect(await screen.findByText('CV eliminado.')).toBeInTheDocument();
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    // La ficha se cierra al navegar, un paso después de que aparece el aviso.
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(loc()).toBe('/rrhh/cvs/5');
     await waitFor(() => expect(screen.getByRole('button', { name: 'Beto Ríos' })).toHaveFocus()); // el siguiente candidato
   });

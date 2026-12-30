@@ -50,6 +50,8 @@ MAX_ZIP_ENTRIES = 500
 MAX_DATA_ROWS = 5000                  # per sheet
 MAX_CONSECUTIVE_BLANK_ROWS = 100
 HEADER_SCAN_ROWS = 10
+# Column the SYSPCC exports add (SYSPCC-046); the planner refuses rows of other warehouses.
+WAREHOUSE_COLUMN = ('ALMACEN',)
 MAX_FILE_NAME_LENGTH = 200
 
 XLSX_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
@@ -133,6 +135,7 @@ SPECS: dict[str, SheetSpec] = {
             'guide_number': ('GUIA DE REMISION', 'GUIA'),
             'internal_transfer': ('TRANSFERENCIA INTERNA',),
             'observation': ('OBSERVACION', 'OBSERVACIONES'),
+            'warehouse': WAREHOUSE_COLUMN,
         },
         required=('product_code', 'quantity'),
         inputs=('date', 'tag', 'product_code', 'quantity', 'po_number', 'guide_number',
@@ -150,6 +153,7 @@ SPECS: dict[str, SheetSpec] = {
             'internal_transfer': ('TRANSFERENCIA INTERNA',),
             'destination': ('USUARIO DESTINO', 'DESTINO', 'USUARIO'),
             'observation': ('OBSERVACION', 'OBSERVACIONES'),
+            'warehouse': WAREHOUSE_COLUMN,
         },
         required=('product_code', 'quantity', 'destination'),
         inputs=('voucher', 'date', 'product_code', 'quantity', 'internal_transfer', 'destination',
@@ -169,6 +173,7 @@ SPECS: dict[str, SheetSpec] = {
             'location': ('LOCACION', 'UBICACION'),
             'observation': ('OBSERVACION', 'OBSERVACIONES'),
             'project': ('PROYECTO',),
+            'warehouse': WAREHOUSE_COLUMN,
         },
         required=('product_code',),
         inputs=('product_code', 'description', 'unit', 'initial', 'stock', 'location', 'observation',

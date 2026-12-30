@@ -4,6 +4,68 @@ Todos los cambios relevantes de SYSPCC se registran aquí. Formato [Keep a Chang
 
 ## [Sin publicar]
 
+## [1.2.0] - 2026-12-29
+
+Multi-almacén: un almacén por obra además del Almacén Central, cada almacenero con el suyo, y traslados entre almacenes (SYSPCC-043 a SYSPCC-048).
+
+### Agregado
+- Almacén: entidad Almacén (Central, de proyecto, de oficina e histórico de obra); stock, movimientos, vales, despachos e importaciones quedan enlazados a su almacén. Primera etapa (base) del multi-almacén (SYSPCC-043).
+- Comando `sync_warehouse_fk` para asignar almacén a las filas que no lo tengan; corre en el predeploy (SYSPCC-043).
+- Almacén: selector del almacén en la cabecera de `/almacen`. Quien tiene uno solo ve su nombre; quien tiene varios elige, y Logística puede además consultar «Todos los almacenes». Para registrar siempre hay que elegir uno concreto (SYSPCC-045).
+- Pantalla `/almacen/almacenes`, solo para el Jefe Logístico: crear el almacén de obra de un proyecto, renombrarlo, desactivarlo (solo sin stock) y reactivarlo (SYSPCC-045).
+- Comando `assign_legacy_site_warehouse` para pasar el stock y los movimientos del almacén de obra histórico al almacén de un proyecto, con simulación previa (`--dry-run`) (SYSPCC-045).
+- Almacén de obra (y demás almacenes distintos del Central): ubicación libre y opcional por ítem, de hasta 60 caracteres (por ejemplo «Estante 3»). La registra quien opera ese almacén, en la columna «Ubicación» de Inventario o al registrar un Ingreso; dejar vacía la casilla de Inventario la borra, y en Ingreso vacía no cambia la actual (SYSPCC-046).
+- Búsqueda por ubicación en el inventario de esos almacenes, y la ubicación a la vista en Ingreso, Salida y Kardex (SYSPCC-046).
+- El Kardex con «Todos los almacenes» y los exportes a Excel de inventario y resumen de movimiento incorporan el almacén (SYSPCC-046).
+- Traslados entre almacenes (menú «Traslados», `/almacen/traslados`), en dos pasos: el almacén de origen envía el material, que sale de su stock con guía `GR-`, y el de destino confirma la recepción contando lo que llegó. Mientras tanto queda «En tránsito»: no está en ningún almacén. Se puede enviar al Almacén Central o a un almacén de obra, y la recepción es una sola (SYSPCC-047).
+- Recepción con diferencia: se puede recibir menos de lo enviado (nunca más), con una nota obligatoria. El Jefe o el Supervisor Logístico la concilia: «Devolver al origen» (lo que faltó vuelve a su stock) o «Dar de baja». Debe ser una persona distinta de quien envió o recibió el traslado (SYSPCC-047).
+- Anulación de un traslado en tránsito, con motivo, por quien opera el origen o el Jefe Logístico: lo enviado vuelve al stock del origen y no se borra nada (SYSPCC-047).
+- «Guía de traslado» en PDF, con origen, destino, ítems, cantidades y firmas de quien entrega, transporta y recibe; la puede descargar también el destino (SYSPCC-047).
+- Historial de traslados con filtros y búsqueda, vista «Diferencias por conciliar» para Logística y exporte a Excel de ambos, con quién hizo cada paso y lo dado de baja (SYSPCC-047).
+- Kardex, Movimientos, Resumen y sus exportes identifican los envíos, recepciones, anulaciones y devoluciones de traslados, con su número y el otro almacén (SYSPCC-047).
+- Contadores de traslados por recibir y enviados en tránsito en el Dashboard del almacén, aviso de unidades con diferencia por conciliar y contador en el menú (SYSPCC-047).
+- Despachos de requerimientos al almacén de obra, **apagado por defecto**: el Jefe Logístico lo enciende obra por obra en «Almacenes» con «Recibir aquí los despachos de requerimientos». Desde entonces, lo que el Almacén Central entrega para un requerimiento de Operaciones de esa obra (por tandas, desde Salida o con el despacho del flujo) viaja como traslado con la misma guía `GR-`, y el almacenero de obra confirma lo que llegó en «Traslados» › «Por recibir» (SYSPCC-048).
+- Lo recibido queda como stock del almacén de obra y su entrega al trabajador se registra como un egreso de ese almacén (SYSPCC-048).
+- El traslado y el requerimiento se muestran enlazados: las pantallas de entrega avisan antes de enviar, el detalle del requerimiento lista sus traslados y la revisión de stock de Logística muestra, a título informativo, el stock del almacén de la obra (SYSPCC-048).
+
+### Cambiado
+- Panel de administración (`/mgmt-panel/`): hay una sección Almacenes sin alta ni borrado; código, clase, proyecto y departamento no se editan. En stock, movimientos y despachos ya enlazados tampoco se editan los campos que determinan su almacén, y en el stock tampoco el ítem (SYSPCC-043).
+- El stock del Almacén Central es uno solo: un movimiento del Central con proyecto descuenta del stock común (SYSPCC-043).
+- Borrar un departamento que tiene un almacén responde 409 (`RESOURCE_IN_USE`) (SYSPCC-043).
+- Cada almacenero ve y opera solo su almacén: el de Obra, el almacén del proyecto que tiene asignado; el del Central, solo el Central. Logística (Coordinador, Supervisor y Jefe) los ve y opera todos. Sin almacén se muestra «Sin almacén asignado» y el almacenero de obra solo puede confirmar recepciones en «RQ Pendientes» (SYSPCC-045).
+- Enviar un proyecto en un movimiento ya no crea un almacén: los crea el Jefe Logístico (SYSPCC-045).
+- Solo en el Almacén Central: importar Excel, picking y entregas de RQ, alertas de stock mínimo, ubicaciones por pabellón y piso, y transferencia interna entre pisos (SYSPCC-045).
+- Entregar material a un trabajador lo hace el almacenero de ese almacén; Logística no entrega a personas (SYSPCC-045).
+- El catálogo es común: editar o eliminar un ítem, o crearlo con stock mínimo, queda para Almacén Central y Logística (SYSPCC-045).
+- Movimientos ya no tiene los filtros Central / Obra / Oficina: se muestra el almacén elegido en la cabecera (SYSPCC-045).
+- Vales en pantalla y PDF muestran el nombre de su almacén; el exporte de Movimientos pone ese nombre en la columna «Almacén». La ubicación de obra no se imprime en el vale (SYSPCC-046).
+- Los PDF de los almacenes distintos del Central se suben a `Documentos/SYSPCC-Almacen/Almacenes/<código>/`. Los ya subidos no se mueven (SYSPCC-046).
+- El Almacén Central no cambia su forma de trabajar: ubicaciones por pabellón, sección y nivel, su vale y su carpeta de OneDrive son los de siempre. Sus exportes solo añaden la columna del almacén (SYSPCC-046).
+- La importación de Excel, que es solo del Almacén Central, rechaza un libro exportado desde otro almacén y lo explica en la vista previa, para que su stock no se cargue por error al Central (SYSPCC-046).
+- El material que llega de otro almacén se recibe en «Traslados» › «Por recibir», no en Ingreso. El origen de ingreso «Transferencia entrante» pasa a llamarse «Transferencia interna (entre pisos)» y solo está disponible en el Almacén Central. La «Transferencia interna» entre pisos del Central no cambia (SYSPCC-047).
+- Una salida no puede tener otro almacén como destino: para eso se registra un traslado (SYSPCC-047).
+- No se puede desactivar un almacén con traslados en tránsito (SYSPCC-047).
+- Los indicadores de ingresos y egresos de hoy del Dashboard ya no cuentan los traslados (SYSPCC-047).
+- Con el interruptor encendido, una entrega se puede anular solo mientras su traslado siga en tránsito (se anulan juntos y el stock vuelve al Central); una vez recibida en obra ya no se anula. Ese traslado no se anula desde «Traslados» (SYSPCC-048).
+- Al conciliar un faltante de un traslado de requerimiento con «Devolver al origen», la cantidad vuelve a quedar pendiente de entrega solo si el requerimiento aún admite entregas (en stock o con calidad aprobada). Si ya fue despachado o avanzó, o si se elige «Dar de baja», sigue figurando como entregado. La conciliación queda en el historial del requerimiento (SYSPCC-048).
+- Los flujos de requerimientos no cambian: la confirmación de recepción en obra del flujo no exige ni reemplaza la recepción del traslado. Con el interruptor apagado, en requerimientos de Administración o en una obra sin almacén activo, se entrega como hasta ahora (SYSPCC-048).
+
+### Corregido
+- Un carácter de control en una observación ya no rompe los exportes a Excel: se quita al exportar (SYSPCC-047).
+- Dependencias: `kombu` queda fijado en 5.6.2. La 5.7.0 exige redis-py 6.1 o superior y, con `redis==5.2.1`, Celery no podía conectarse a Redis: una imagen construida de nuevo habría dejado sin tareas en segundo plano a producción (SYSPCC-044).
+
+### Seguridad
+- El alcance por almacén lo comprueba el servidor en consultas, exportaciones, vales, PDF y registros: pedir un almacén ajeno se rechaza, y sin rol o sin proyecto no se ve nada (SYSPCC-045).
+- El correo de stock bajo escapa la descripción y el código de los ítems (SYSPCC-045).
+- Pendiente de decisión: el módulo de requerimientos sigue mostrando el stock del Almacén Central a quien arma o consulta un RQ, también al almacenero de obra (SYSPCC-045).
+
+### Notas de despliegue
+- Cada Almacén de Obra necesita su proyecto asignado en `/sistema` y el Jefe Logístico debe crear el almacén de cada proyecto; sin eso no verá stock ni podrá registrar. Si hay stock en el almacén de obra histórico, asignarlo con `assign_legacy_site_warehouse`. Tras desplegar, recargar las pestañas abiertas: con la versión anterior en caché, Movimientos y el Vale muestran error. Detalle en `docs/08_Guia_Despliegue_DigitalOcean.md`, "Versiones con pasos propios de despliegue" (SYSPCC-045).
+- Antes: diagnóstico SQL de solo lectura y respaldo; desplegar fuera de horario y sin importaciones en curso. Después: correr `sync_warehouse_fk` a mano. La suma de filas repetidas no se deshace con el rollback. Detalle en `docs/08_Guia_Despliegue_DigitalOcean.md`, "Versiones con pasos propios de despliegue" (SYSPCC-043).
+- La ubicación libre y los documentos por almacén no añaden pasos ni migraciones (SYSPCC-046).
+- Traslados: la migración `warehouse.0017` solo añade tablas e índices y la aplica el predeploy. **El rollback es solo de imagen: nunca revertir a `0016` si ya se crearon traslados.** Detalle en `docs/08_Guia_Despliegue_DigitalOcean.md`, "Versiones con pasos propios de despliegue" (SYSPCC-047).
+- Despachos al almacén de obra: la migración `warehouse.0018` añade una columna con valor por defecto en la base. **No encender el interruptor durante el despliegue**, y antes de volver a una imagen anterior cerrar los traslados de requerimientos. Detalle en `docs/08_Guia_Despliegue_DigitalOcean.md`, "Versiones con pasos propios de despliegue" (SYSPCC-048).
+
 ## [1.1.0] - 2026-11-02
 
 ### Agregado

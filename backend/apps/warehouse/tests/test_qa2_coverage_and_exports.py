@@ -21,6 +21,9 @@ from apps.warehouse import views
 from apps.warehouse.models import Inventory, InventoryMovement, InventoryStock
 from apps.warehouse.services import catalog, epp, kardex
 from apps.warehouse.services import movements as svc
+from apps.warehouse.services.scope import resolve_legacy_warehouse
+
+from .conftest import grant_logistics
 
 from .qa_support import INVENTORY, MOVEMENTS, snapshot_database, tolerant_client
 
@@ -271,7 +274,9 @@ class TestPureHelpers:
         assert kardex.signed_quantity(mv('ADJUSTMENT')) == 0               # an adjustment with no direction moves nothing
         assert kardex.signed_quantity(mv('TRANSFER')) == 0                 # unused type: ignored, never guessed
 
-    def test_undated_movements_are_counted_per_warehouse(self, item, central_warehouse):
+    def test_undated_movements_are_counted_per_warehouse(self, item, central_warehouse, make_stores):
+        make_stores()
+        grant_logistics(central_warehouse)
         for warehouse, qty in (('CENTRAL', 2), ('SITE', 3)):
             svc.register_entry_batch(
                 items_data=[{'inventory_id': item.pk, 'quantity': qty}], warehouse=warehouse, project_id=None,
@@ -279,8 +284,8 @@ class TestPureHelpers:
                 registered_by=central_warehouse, undated=True)
         ids = Inventory.objects.values('pk')
         assert kardex.count_undated_movements(ids) == 2
-        assert kardex.count_undated_movements(ids, 'SITE') == 1
-        assert kardex.count_undated_movements(ids, 'OFFICE') == 0
+        assert kardex.count_undated_movements(ids, [resolve_legacy_warehouse('SITE')]) == 1
+        assert kardex.count_undated_movements(ids, [resolve_legacy_warehouse('OFFICE')]) == 0
 
 
 # ---------------------------------------------------------------------------

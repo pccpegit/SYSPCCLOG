@@ -13,11 +13,16 @@ import {
   X,
   Warehouse,
   Settings,
+  Building2,
+  Truck,
 } from 'lucide-react';
 import { useAuth } from '../../context/useAuth';
-import { COUNTER_ROLES, IMPORT_ROLES } from '../../data/almacenRoles';
+import { useActiveWarehouse, useSiteConsult } from '../../context/useActiveWarehouse';
+import { useTransferSummary } from '../../context/transferSummary';
+import { FLOOR_TRANSFER_ROLES, IMPORT_ROLES, MANAGE_WAREHOUSE_ROLES } from '../../data/almacenRoles';
 
 // `roles` (opcional) oculta el enlace a quien no tiene ninguno de esos roles.
+// `centralOnly` lo oculta cuando el almacén activo no es el Central (SYSPCC-045).
 // Es solo UX: cada pantalla y cada endpoint validan el permiso por su cuenta.
 const NAV_ITEMS = [
   {
@@ -41,6 +46,8 @@ const NAV_ITEMS = [
   { section: 'Operaciones' },
   {
     label: 'RQ Pendientes',
+    centralOnly: true,
+    siteConsult: true,
     to: '/almacen/pendientes',
     icon: ClipboardList,
     end: false,
@@ -59,10 +66,18 @@ const NAV_ITEMS = [
   },
   {
     label: 'Transferencia interna',
+    centralOnly: true,
     to: '/almacen/transferencia',
     icon: ArrowRightLeft,
     end: false,
-    roles: COUNTER_ROLES,
+    roles: FLOOR_TRANSFER_ROLES,
+  },
+  {
+    label: 'Traslados',
+    to: '/almacen/traslados',
+    icon: Truck,
+    end: false,
+    badge: true,
   },
   { section: 'Consultas' },
   {
@@ -74,16 +89,29 @@ const NAV_ITEMS = [
   { section: 'Administración' },
   {
     label: 'Importar Excel',
+    centralOnly: true,
     to: '/almacen/importar',
     icon: FileUp,
     end: false,
     roles: IMPORT_ROLES,
   },
+  {
+    label: 'Almacenes',
+    to: '/almacen/almacenes',
+    icon: Building2,
+    end: false,
+    roles: MANAGE_WAREHOUSE_ROLES,
+  },
 ];
 
 /** Enlaces visibles para los roles dados; una sección sin enlaces visibles se omite. */
-function visibleNavItems(userRoles) {
-  const allowed = NAV_ITEMS.filter((item) => item.section || !item.roles || item.roles.some((r) => userRoles.includes(r)));
+function visibleNavItems(userRoles, { isCentral, hasWarehouse, siteConsult }) {
+  const allowed = NAV_ITEMS.filter((item) => item.section || (
+    (!item.roles || item.roles.some((r) => userRoles.includes(r)))
+    && (!item.centralOnly || isCentral || (item.siteConsult && siteConsult))
+    // Sin almacén solo quedan la administración y los RQ pendientes del almacenero de obra.
+    && (hasWarehouse || item.to === '/almacen/almacenes' || (item.siteConsult && siteConsult))
+  ));
   return allowed.filter((item, idx) => !item.section || (allowed[idx + 1] && !allowed[idx + 1].section));
 }
 
@@ -101,7 +129,10 @@ const ACCENT = {
 export default function WarehouseSidebar({ isOpen, onClose }) {
   const navigate = useNavigate();
   const { userRoles } = useAuth();
-  const navItems = visibleNavItems(userRoles ?? []);
+  const { isCentral, warehouses, canViewAll } = useActiveWarehouse();
+  const siteConsult = useSiteConsult();
+  const incoming = Number(useTransferSummary().summary?.incoming_in_transit) || 0;
+  const navItems = visibleNavItems(userRoles ?? [], { siteConsult, isCentral, hasWarehouse: warehouses.length > 0 || canViewAll });
 
   return (
     <>
@@ -179,7 +210,7 @@ export default function WarehouseSidebar({ isOpen, onClose }) {
               return (
                 <li key={item.to}>
                   <NavLink
-                    to={item.to}
+                    to={item.badge && incoming > 0 ? `${item.to}?tab=por-recibir` : item.to}
                     end={item.end}
                     onClick={onClose}
                     className={({ isActive }) =>
@@ -213,7 +244,14 @@ export default function WarehouseSidebar({ isOpen, onClose }) {
 
                         <span className="font-display truncate">{item.label}</span>
 
-                        {isActive && (
+                        {item.badge && incoming > 0 && (
+                          <span className="ml-auto min-w-6 rounded-full bg-amber-400 px-1.5 py-0.5 text-center text-[11px] font-bold tabular-nums text-gray-950">
+                            <span aria-hidden="true">{incoming}</span>
+                            <span className="sr-only">: {incoming} por recibir</span>
+                          </span>
+                        )}
+
+                        {isActive && !(item.badge && incoming > 0) && (
                           <div className={`ml-auto w-1.5 h-1.5 rounded-full ${ACCENT.dot} ${ACCENT.dotGlow}`} />
                         )}
                       </>

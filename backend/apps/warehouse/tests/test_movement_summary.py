@@ -9,7 +9,7 @@ import pytest
 
 from apps.warehouse.models import InventoryStock
 from apps.warehouse.services import movements as svc
-from .conftest import client_for
+from .conftest import client_for, grant_logistics
 
 URL = '/api/v1/warehouse/inventory/movement-summary/'
 EXPORT = URL + 'export/'
@@ -81,6 +81,7 @@ class TestMovementSummary:
         assert resp.data['meta']['undated_movements'] == 1
         assert resp.data['meta']['totals'] == {
             'initial': 15.0, 'entries': 0.0, 'exits': 5.0, 'closing': 10.0, 'current': 14.0,
+            'transfers_sent': 0.0, 'transfers_received': 0.0, 'transfers_returned': 0.0,
         }
 
     def test_date_to_only_cuts_the_ledger(self, ledger, central_warehouse):
@@ -105,7 +106,9 @@ class TestMovementSummary:
         assert (row['initial_stock'], row['entries'], row['exits'], row['closing_stock']) == (10, 3, 4, 9)
         assert row['current_stock'] == 9
 
-    def test_warehouse_filter_scopes_movements_and_stock(self, make_item, central_warehouse):
+    def test_warehouse_filter_scopes_movements_and_stock(self, make_item, central_warehouse, make_stores):
+        make_stores()
+        grant_logistics(central_warehouse)
         item = make_item('EPP5', 'x')
         _entry(item, 6, central_warehouse, date(2026, 10, 1), warehouse='CENTRAL')
         _entry(item, 2, central_warehouse, date(2026, 10, 1), warehouse='SITE')
@@ -113,7 +116,7 @@ class TestMovementSummary:
         assert _rows(client.get(URL))['EPP5']['closing_stock'] == 8
         site = _rows(client.get(URL, {'warehouse': 'SITE'}))['EPP5']
         assert (site['entries'], site['current_stock']) == (2, 2)
-        assert client.get(URL, {'warehouse': 'XX'}).status_code == 400
+        assert client.get(URL, {'warehouse': 'XX'}).status_code == 404
 
     def test_catalog_filters_and_flags(self, ledger, central_warehouse, project):
         client = client_for(central_warehouse)
@@ -161,7 +164,7 @@ class TestMovementSummaryExport:
         ws = wb['RESUMEN DE MOVIMIENTO']
         assert [c.value for c in ws[1]] == [
             'N°', 'ITEM', 'DESCRIPCION', 'UOM', 'INV. INICIAL', 'INGRESOS', 'EGRESOS',
-            'STOCK ACTUAL', 'LOCACIÓN', 'OBSERVACIÓN', 'PROYECTO']
+            'STOCK ACTUAL', 'LOCACIÓN', 'OBSERVACIÓN', 'PROYECTO', 'ALMACÉN', 'UBICACIÓN EN OBRA']
         row = [c.value for c in ws[2]]
         assert row[1:8] == ['EPP0001', 'GUANTE T: L', 'EA', 10, 9, 5, 14]
         assert row[8] == 'PISO 2'
@@ -182,10 +185,12 @@ class TestMovementSummaryExport:
         assert wb.sheetnames == ['RESUMEN DE MOVIMIENTO', 'INGRESOS', 'EGRESOS']
         assert [c.value for c in wb['INGRESOS'][1]] == [
             'N°', 'FECHA', 'TAG', 'ITEM', 'DESCRIPCIÓN', 'CANTIDAD INGRESADA', 'UOM', 'LOCACIÓN',
-            'PO', 'GUÍA DE REMISIÓN', 'TRANSFERENCIA INTERNA', 'OBSERVACIÓN']
+            'PO', 'GUÍA DE REMISIÓN', 'TRANSFERENCIA INTERNA', 'OBSERVACIÓN', 'ALMACÉN',
+            'UBICACIÓN EN OBRA']
         assert [c.value for c in wb['EGRESOS'][1]] == [
             'N°', 'Nª VALE', 'FECHA', 'ITEM', 'DESCRIPCIÓN', 'CANTIDAD A EGRESAR', 'LOCACIÓN',
-            'TRANSFERENCIA INTERNA', 'USUARIO/ DESTINO', 'OBSERVACIÓN']
+            'TRANSFERENCIA INTERNA', 'USUARIO/ DESTINO', 'OBSERVACIÓN', 'ALMACÉN',
+            'UBICACIÓN EN OBRA']
         # la carga inicial viaja en INV. INICIAL, no se duplica en INGRESOS
         entries = list(wb['INGRESOS'].iter_rows(min_row=2, values_only=True))
         assert sorted(e[5] for e in entries) == [4, 5]

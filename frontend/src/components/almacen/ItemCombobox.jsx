@@ -1,6 +1,6 @@
 import { useId, useMemo, useState } from 'react';
 import { ChevronDown, Search } from 'lucide-react';
-import { foldText, formatQty, locationInfo } from '../../utils/almacen';
+import { foldText, formatQty, scopeStock, locationInfo } from '../../utils/almacen';
 import { inputCls } from './uiStyles';
 
 const MAX_VISIBLE = 40;
@@ -19,8 +19,10 @@ export default function ItemCombobox({
   loading = false,
   disabled = false,
   requireStock = false,
-  getStock = (item) => Number(item.total_stock ?? 0),
+  getStock = scopeStock,
   placeholder = 'Buscar ítem por código o descripción…',
+  siteLocation = false,
+  inputClassName = '',
   'aria-invalid': ariaInvalid,
   'aria-describedby': ariaDescribedBy,
   'aria-required': ariaRequired,
@@ -42,8 +44,9 @@ export default function ItemCombobox({
     const needle = foldText(query).trim();
     if (!needle) return items;
     return items.filter((i) =>
-      foldText(i.product_code).includes(needle) || foldText(i.description).includes(needle));
-  }, [items, query]);
+      foldText(i.product_code).includes(needle) || foldText(i.description).includes(needle)
+      || (siteLocation && foldText(i.scope_location).includes(needle)));
+  }, [items, query, siteLocation]);
 
   const visible = matches.slice(0, MAX_VISIBLE);
   const isDisabledOption = (item) => requireStock && getStock(item) <= 0;
@@ -112,7 +115,7 @@ export default function ItemCombobox({
         onBlur={close}
         onChange={(e) => { setQuery(e.target.value); setOpen(true); setActive(0); }}
         onKeyDown={onKeyDown}
-        className={`${inputCls(ariaInvalid === true)} pl-10 pr-9`}
+        className={`${inputCls(ariaInvalid === true)} pl-10 pr-9 ${inputClassName}`}
       />
       <ChevronDown size={15} className="absolute right-3.5 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" aria-hidden="true" />
 
@@ -153,7 +156,10 @@ export default function ItemCombobox({
                   <span className="font-mono text-xs text-gray-500 mr-2">{item.product_code}</span>
                   <span className="text-gray-800">{item.description}</span>
                   <span className="block text-xs text-gray-500">
-                    {loc.exact ? `Ubicación ${loc.code}` : 'Pendiente de ubicar'}
+                    {/* En un almacén de obra manda su ubicación libre, no la del Central. */}
+                    {siteLocation
+                      ? (item.scope_location ? `Ubicación: ${item.scope_location}` : 'Sin ubicación')
+                      : (loc.exact ? `Ubicación ${loc.code}` : 'Pendiente de ubicar')}
                   </span>
                 </span>
                 <span className={`shrink-0 text-xs font-medium tabular-nums ${stock > 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}`}>

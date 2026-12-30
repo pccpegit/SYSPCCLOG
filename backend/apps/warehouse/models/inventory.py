@@ -139,6 +139,25 @@ class InventoryStock(models.Model):
         verbose_name=_('departamento'),
         help_text=_('Para almacén de oficina'),
     )
+    # SYSPCC-043: the warehouse that holds this stock. Nullable while the legacy
+    # (warehouse_type, project, department) key is still written; NOT NULL in a later release.
+    warehouse = models.ForeignKey(
+        'warehouse.Warehouse',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='stocks',
+        verbose_name=_('almacén'),
+    )
+    site_location = models.CharField(
+        _('ubicación en obra'),
+        max_length=60,
+        blank=True,
+        default='',
+        # Kept in the database so pods still running the previous release can insert rows.
+        db_default='',
+        help_text=_('Texto libre para almacenes distintos del Central (allí se usa la ubicación del ítem).'),
+    )
     quantity = models.DecimalField(
         _('cantidad'),
         max_digits=12,
@@ -161,6 +180,14 @@ class InventoryStock(models.Model):
             models.CheckConstraint(
                 condition=models.Q(quantity__gte=0),
                 name='inventory_stock_quantity_gte_0',
+            ),
+            # SYSPCC-043: one row per item and warehouse. The legacy unique_together does not
+            # protect the Central pool, because NULL project/department never collide.
+            models.UniqueConstraint(
+                fields=['inventory', 'warehouse'],
+                condition=models.Q(warehouse__isnull=False),
+                name='uniq_stock_inventory_warehouse',
+                violation_error_message=_('Ya hay stock de este ítem en ese almacén.'),
             ),
         ]
 

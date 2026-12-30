@@ -49,6 +49,14 @@ SYSPCC-029 (entregas parciales y reversas)
   `WarehouseDispatch` de reversa enlazado (`reverses`). No se borra nada.
 * Lo entregado de un ítem = entregas − reversas (`dispatch_totals`); por eso un DISPATCHED
   posterior solo despacha lo que falte y una reversa vuelve a dejar remanente.
+
+SYSPCC-048 (almacén de obra)
+----------------------------
+* Si `request_deliveries.delivery_destination_for` devuelve un almacén, la MISMA salida (un solo
+  descuento, una sola guía) es además el envío de un `WarehouseTransfer` ligado al RQ, en la misma
+  transacción. Si devuelve `None`, todo es consumo, como siempre.
+* La reversa anula ese traslado si sigue en tránsito; si la obra ya lo recibió, se rechaza.
+* Bloqueos: Request → ítems → traslado → almacén (compartido) → stock → guía.
 """
 import logging
 from dataclasses import dataclass, field
@@ -58,15 +66,29 @@ from decimal import Decimal
 from django.db import transaction
 from django.utils import timezone
 
-from apps.core.enums import RoleChoices, RQStatusChoices, WarehouseOriginChoices
+from apps.core.enums import (
+    MovementDestinationChoices,
+    RoleChoices,
+    RQStatusChoices,
+    TransferStatusChoices,
+    WarehouseOriginChoices,
+)
 from apps.rq.services.transition_roles import roles_for_action
 from apps.warehouse.permissions import CanReverseDelivery
+from apps.warehouse.services import transfers
 from apps.warehouse.services.dispatch_totals import net_dispatched_by_item
 from apps.warehouse.services.movements import (
+    as_warehouse,
     format_quantity,
     register_entry_batch,
     register_exit_batch,
 )
+from apps.warehouse.services.request_deliveries import (
+    delivery_destination_for,
+    destination_data,
+    destination_mode,
+)
+from apps.warehouse.services.scope import central_pool_q, get_central_warehouse
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +106,9 @@ DELIVERY_REVERSED_ACTION = 'DELIVERY_REVERSED'
 # Estados en los que el almacén puede registrar entregas parciales (el RQ no cambia de estado).
 DELIVERABLE_STATUSES = (RQStatusChoices.IN_STOCK, RQStatusChoices.QUALITY_APPROVED)
 DELIVERY_ACTION = 'DISPATCHED'
+
+# SYSPCC-048: el modo confirmado en pantalla ya no es el real.
+DESTINATION_CHANGED_CODE = 'DELIVERY_DESTINATION_CHANGED'
 
 REASON_INSUFFICIENT_STOCK = 'INSUFFICIENT_STOCK'
 REASON_ERROR = 'ERROR'
@@ -127,6 +152,8 @@ class DispatchResult:
     shortages: list = field(default_factory=list)    # [Shortage]
     skipped_unconfirmed: list = field(default_factory=list)  # RequestItem sin vínculo confirmado
     already_dispatched: list = field(default_factory=list)   # RequestItem con remanente 0
+    destination: object = None                    # Warehouse de obra, o None (consumo)
+    transfer: object = None                       # WarehouseTransfer o None
 
 
 def _is_confirmed_catalog_line(item) -> bool:
@@ -162,25 +189,27 @@ def _lock_items(request):
 
 def _lock_pool(inventory_ids) -> dict:
     """
-    {inventory_id: Decimal} del pool CENTRAL (project y department NULL), con las filas de stock
-    bloqueadas en orden de producto (sin deadlocks). Los productos sin fila no aparecen (0).
+    {inventory_id: Decimal} del pool CENTRAL (ver `services/scope.central_pool_q`), con las filas
+    de stock bloqueadas en orden de producto (sin deadlocks). Los productos sin fila no
+    aparecen (0).
     """
     from apps.warehouse.models import InventoryStock
 
     if not inventory_ids:
         return {}
-    return {
-        row.inventory_id: row.quantity
-        for row in (
-            InventoryStock.objects.select_for_update()
-            .filter(
-                warehouse_type=WarehouseOriginChoices.CENTRAL,
-                project__isnull=True, department__isnull=True,
-                inventory_id__in=sorted(inventory_ids),
-            )
-            .order_by('inventory_id')
-        )
-    }
+    # The warehouse must be committed and visible BEFORE the locking query starts: after waiting
+    # for a row lock PostgreSQL re-checks the row against the statement's snapshot, and a row that
+    # another transaction just adopted would otherwise drop out of the pool.
+    get_central_warehouse()
+    pool: dict = {}
+    for row in (
+        InventoryStock.objects.select_for_update()
+        .filter(central_pool_q(), inventory_id__in=sorted(inventory_ids))
+        .order_by('inventory_id', 'pk')
+    ):
+        # Una fila heredada sin almacén puede convivir con la nueva: se suman.
+        pool[row.inventory_id] = pool.get(row.inventory_id, _ZERO) + row.quantity
+    return pool
 
 
 def _plan_lines(request):
@@ -208,6 +237,7 @@ def _plan_lines(request):
     if not candidates:
         return result
 
+    result.destination = delivery_destination_for(request, lock=True)    # antes del stock
     available = _lock_pool({item.inventory_item_id for item, _ in candidates})
 
     for item, remaining in candidates:
@@ -225,9 +255,11 @@ def _plan_lines(request):
     return result
 
 
-def _write_documents(request, user, dispatched, *, group_notes, dispatch_notes, movement_date=None):
+def _write_documents(request, user, dispatched, *, destination, group_notes, dispatch_notes,
+                     movement_date=None):
     """
-    Vale de salida + WarehouseDispatch + líneas. `dispatched` es [(RequestItem, Decimal)].
+    Vale de salida + WarehouseDispatch + líneas y, si `destination` es un almacén de obra, el
+    traslado que envía esa salida. `dispatched` es [(RequestItem, Decimal)].
     Debe correr dentro de una transacción (el llamador decide el savepoint).
 
     SYSPCC-041: el N° de guía (GR-AAAA-NNNNNN) lo genera `register_exit_batch` en esta misma
@@ -235,7 +267,10 @@ def _write_documents(request, user, dispatched, *, group_notes, dispatch_notes, 
     """
     from apps.warehouse.models import WarehouseDispatch, WarehouseDispatchItem
 
-    destination_type, destination_detail = _destination(request)
+    if destination is None:
+        destination_type, destination_detail = _destination(request)
+    else:
+        destination_type, destination_detail = MovementDestinationChoices.WAREHOUSE, destination.name
     items_data = [
         {
             'inventory_id': item.inventory_item_id,
@@ -248,7 +283,7 @@ def _write_documents(request, user, dispatched, *, group_notes, dispatch_notes, 
     # project_id=None: se descuenta del pool central. El destino queda en destination_*.
     group = register_exit_batch(
         items_data=items_data,
-        warehouse=WarehouseOriginChoices.CENTRAL,
+        warehouse=get_central_warehouse(),
         project_id=None,
         destination_type=destination_type,
         destination_detail=destination_detail,
@@ -257,6 +292,7 @@ def _write_documents(request, user, dispatched, *, group_notes, dispatch_notes, 
         notes=group_notes,
         registered_by=user,
         movement_date=movement_date,
+        from_transfer=destination is not None,
     )
 
     last_receipt = request.warehouse_receipts.order_by('-received_at').first()
@@ -266,6 +302,7 @@ def _write_documents(request, user, dispatched, *, group_notes, dispatch_notes, 
         dispatched_by=user,
         dispatch_number=group.group_number,
         origin=WarehouseOriginChoices.CENTRAL,
+        origin_warehouse=get_central_warehouse(),
         destination_project=request.project,
         destination_department=request.department,
         dispatch_guide_number=group.internal_guide_number or '',
@@ -276,7 +313,14 @@ def _write_documents(request, user, dispatched, *, group_notes, dispatch_notes, 
         WarehouseDispatchItem.objects.create(
             dispatch=dispatch, request_item=item, quantity_dispatched=qty,
         )
-    return group, dispatch
+    transfer = None
+    if destination is not None:
+        transfer = transfers.register_request_transfer(
+            user=user, request=request, destination=destination, out_group=group,
+            lines=[(item.inventory_item_id, qty) for item, qty in dispatched],
+            notes=group_notes,
+        )
+    return group, dispatch, transfer
 
 
 def record_unlinked_lines(request, user, items, *, event: str) -> None:
@@ -374,8 +418,9 @@ def dispatch_request_items(request, user) -> DispatchResult:
                     notes = f'Despacho automático desde workflow RQ {request.rq_number}'
                     if result.shortages:
                         notes += '. Faltantes: ' + '; '.join(s.describe() for s in result.shortages)
-                    result.group, result.dispatch = _write_documents(
+                    result.group, result.dispatch, result.transfer = _write_documents(
                         request, user, result.dispatched,
+                        destination=result.destination,
                         group_notes=f'{AUTO_DISPATCH_NOTES_PREFIX}{request.rq_number}',
                         dispatch_notes=notes,
                     )
@@ -401,6 +446,7 @@ def dispatch_request_items(request, user) -> DispatchResult:
                     s for s in result.shortages if s.request_item_id not in planned_ids
                 ]
                 result.dispatched = []
+                result.group = result.dispatch = result.transfer = None     # rolled back
         if result.shortages:
             _record_shortages(request, user, result.shortages)
         record_unlinked_lines(request, user, result.skipped_unconfirmed, event='despachar')
@@ -412,6 +458,7 @@ def dispatch_request_items(request, user) -> DispatchResult:
                 'rq_number': request.rq_number, 'request_id': request.pk,
                 'group_number': result.group.group_number, 'lines': len(result.dispatched),
                 'shortages': len(result.shortages),
+                'transfer_id': getattr(result.transfer, 'pk', None),
             },
         )
     return result
@@ -487,6 +534,18 @@ def _lock_request(request_id):
     )
 
 
+def destination_changed_message(store) -> str:
+    """What changed, for the user who confirmed the other mode (``store``: the real destination)."""
+    now = (
+        'ahora se registrará como consumo del Almacén Central' if store is None
+        else f'ahora viajará como traslado al almacén «{store.name}»'
+    )
+    return (
+        f'Mientras revisaba la entrega cambió su destino: {now}. No se registró nada: confirme '
+        'nuevamente.'
+    )
+
+
 def status_label(status: str) -> str:
     try:
         return str(RQStatusChoices(status).label)
@@ -557,6 +616,7 @@ class DeliveryResult:
     dispatch: object
     group: object
     lines: list          # [(RequestItem, Decimal)]
+    transfer: object = None     # WarehouseTransfer si viaja al almacén de obra
 
 
 # SYSPCC-041: ventana de la defensa contra el doble envío (la guía ya no se escribe a mano, así que
@@ -589,8 +649,8 @@ def _duplicate_delivery_exists(request, user, lines) -> bool:
     )
 
 
-def deliver_request_items(request_id, user, lines, *, movement_date=None,
-                          notes: str = '') -> DeliveryResult:
+def deliver_request_items(request_id, user, lines, *, movement_date=None, notes: str = '',
+                          expected_destination_mode: str | None = None) -> DeliveryResult:
     """
     Registra UNA tanda de entrega (paso 5 de la Fase 04 del almacén) contra el RQ `request_id`.
 
@@ -664,6 +724,14 @@ def deliver_request_items(request_id, user, lines, *, movement_date=None,
             else:
                 plan.append((item, quantity))
 
+        destination = delivery_destination_for(     # antes del stock
+            request, lock=True, hold=expected_destination_mode is not None,
+        )
+        if expected_destination_mode and expected_destination_mode != destination_mode(destination):
+            raise DeliveryError(
+                DESTINATION_CHANGED_CODE, destination_changed_message(destination),
+                extra={'delivery_destination': destination_data(destination)},
+            )
         pool = _lock_pool({item.inventory_item_id for item, _ in plan})
         shipped = []
         for item, quantity in plan:
@@ -692,8 +760,9 @@ def deliver_request_items(request_id, user, lines, *, movement_date=None,
 
         user_notes = (notes or '').strip()
         suffix = f' — {user_notes}' if user_notes else ''
-        group, dispatch = _write_documents(
+        group, dispatch, transfer = _write_documents(
             request, user, shipped,
+            destination=destination,
             group_notes=f'Entrega RQ {request.rq_number}{suffix}',
             dispatch_notes=f'Entrega por tandas RQ {request.rq_number}{suffix}',
             movement_date=movement_date,
@@ -713,9 +782,127 @@ def deliver_request_items(request_id, user, lines, *, movement_date=None,
             'dispatch_id': dispatch.pk, 'group_number': group.group_number,
             'guide_number': group.internal_guide_number, 'lines': len(shipped),
             'user_id': getattr(user, 'pk', None),
+            'transfer_id': getattr(transfer, 'pk', None),
         },
     )
-    return DeliveryResult(dispatch=dispatch, group=group, lines=shipped)
+    return DeliveryResult(dispatch=dispatch, group=group, lines=shipped, transfer=transfer)
+
+
+def _refuse_because_of_transfer(transfer, *, request_reversible: bool):
+    """
+    Why a delivery that travelled as ``transfer`` cannot be annulled and what CAN be done. A
+    transfer in transit is only refused when the request no longer admits reversals.
+    """
+    number = transfer.transfer_number
+    if transfer.status == TransferStatusChoices.CANCELLED:
+        raise DeliveryError('ALREADY_REVERSED', 'Esta entrega ya fue anulada.')
+    if transfer.status == TransferStatusChoices.IN_TRANSIT:
+        if request_reversible:
+            return
+        code, message = 'RQ_NOT_REVERSIBLE_STATE', (
+            f'El requerimiento ya no admite anular entregas. El almacén de obra debe recibir el '
+            f'traslado {number} indicando lo que llegó (aunque sea cero) y Logística conciliará '
+            'la diferencia.'
+        )
+    else:
+        code = 'DELIVERY_ALREADY_RECEIVED'
+        arrived = transfer.items.filter(quantity_received__gt=0).exists()
+        back = (
+            ' Para devolver lo recibido, pida al almacén de obra que registre un traslado de '
+            'vuelta al Almacén Central en «Traslados». Ese traslado no vuelve a dejar pendiente '
+            'la entrega del requerimiento.'
+        ) if arrived else ''
+        if transfer.status == TransferStatusChoices.RECEIVED:
+            message = (
+                f'El material ya fue recibido en el almacén de obra (traslado {number}): la '
+                f'entrega no se puede anular.{back}'
+            )
+        elif not transfer.resolution:
+            outcome = (
+                'con diferencia' if arrived else 'sin haber recibido material'
+            )
+            again = (
+                '; si elige «Devolver al origen», lo faltante podrá volver a entregarse'
+                if request_reversible else ''
+            )
+            message = (
+                f'El almacén de obra confirmó la recepción del traslado {number} {outcome}: la '
+                'entrega no se puede anular. Logística debe conciliar la diferencia en '
+                f'«Traslados»{again}.{back}'
+            )
+        else:
+            nothing = ' El almacén de obra no recibió material: no hay nada que devolver.'
+            message = (
+                f'La diferencia del traslado {number} ya fue conciliada: la entrega no se puede '
+                f'anular.{back or nothing}'
+            )
+    raise DeliveryError(code, message, extra={'transfer': {
+        'id': transfer.pk, 'transfer_number': number, 'status': transfer.status,
+        'resolution': transfer.resolution or None,
+    }})
+
+
+def lock_request_of_transfer(request_id):
+    """Request and lines locked, BEFORE the transfer row (lock order of the deliveries)."""
+    request = _lock_request(request_id)
+    _lock_items(request)
+    return request
+
+
+def register_partial_reversal(*, request, transfer, entry, missing: dict, user) -> bool:
+    """
+    SYSPCC-048: the missing quantity of a delivery went back to the Central (``entry``). Records
+    it as a reversal of that delivery for those quantities only, so it can be delivered again.
+    ``missing`` is ``{inventory_id: quantity}``. Caller: inside its transaction, request locked.
+    """
+    from apps.rq.models import ActivityLog
+    from apps.warehouse.models import WarehouseDispatch, WarehouseDispatchItem
+
+    original = WarehouseDispatch.objects.filter(
+        request=request, movement_group_id=transfer.out_group_id, reverses__isnull=True,
+    ).first()
+    if original is None:
+        return False
+    left = dict(missing)
+    lines = []
+    # The shortfall is charged to the last lines of the delivery first.
+    for line in original.items.select_related('request_item').order_by('-request_item__line_number'):
+        inventory_id = line.request_item.inventory_item_id
+        take = min(left.get(inventory_id, _ZERO), line.quantity_dispatched)
+        if take > _ZERO:
+            left[inventory_id] -= take
+            lines.append((line.request_item, take))
+    if not lines:
+        return False
+
+    label = original.dispatch_number or f'#{original.pk}'
+    reason = f'Diferencia conciliada del traslado {transfer.transfer_number}.'
+    reversal = WarehouseDispatch.objects.create(
+        request=request,
+        receipt=original.receipt,
+        dispatched_by=user,
+        dispatch_number=entry.group_number,
+        origin=original.origin,
+        origin_warehouse=entry.warehouse_obj,
+        destination_project=original.destination_project,
+        destination_department=original.destination_department,
+        dispatch_guide_number=original.dispatch_guide_number,
+        movement_group=entry,
+        reverses=original,
+        notes=f'Reversa parcial de la entrega {label}. {reason}',
+    )
+    for item, quantity in lines:
+        WarehouseDispatchItem.objects.create(
+            dispatch=reversal, request_item=item, quantity_dispatched=quantity,
+        )
+    ActivityLog.objects.create(
+        request=request, user=user, action=DELIVERY_REVERSED_ACTION,
+        detail=(
+            f'Entrega {label} (guía {original.dispatch_guide_number or "s/n"}) reducida con la '
+            f'reversa {entry.group_number}. {reason}'
+        ),
+    )
+    return True
 
 
 def reverse_delivery(request_id, dispatch_id, user, *, reason: str, movement_date=None):
@@ -742,10 +929,15 @@ def reverse_delivery(request_id, dispatch_id, user, *, reason: str, movement_dat
                 'Solo Almacén Central y Jefe Logístico pueden anular entregas.',
                 status=403, extra={'required_roles': sorted(CanReverseDelivery.ALLOWED_ROLES)},
             )
-        if request.status not in DELIVERABLE_STATUSES:
+        reversible = request.status in DELIVERABLE_STATUSES
+        if not reversible:
+            # SYSPCC-048: a delivery that travelled has its own way out; say that one.
+            travelled = transfers.delivery_transfer_of(request, dispatch_id)
+            if travelled is not None:
+                _refuse_because_of_transfer(travelled, request_reversible=False)
             raise DeliveryError(
                 'RQ_NOT_REVERSIBLE_STATE',
-                'La entrega ya no se puede anular en este estado; corrígelo con el ciclo de reclamo.',
+                'La entrega ya no se puede anular en este estado; corríjalo con el ciclo de reclamo.',
                 extra={'status': request.status, 'allowed_statuses': list(DELIVERABLE_STATUSES)},
             )
 
@@ -763,6 +955,14 @@ def reverse_delivery(request_id, dispatch_id, user, *, reason: str, movement_dat
             raise DeliveryError(
                 'NOT_REVERSIBLE', 'Una reversa no se puede anular.',
             )
+        # SYSPCC-048: serialized with the reception, which locks the same transfer row. Before
+        # ALREADY_REVERSED: a settled difference leaves a PARTIAL reversal behind.
+        transfer = None
+        if original.movement_group_id is not None:
+            _lock_items(request)
+            transfer = transfers.lock_delivery_transfer(original.movement_group)
+        if transfer is not None and transfer.status != TransferStatusChoices.IN_TRANSIT:
+            _refuse_because_of_transfer(transfer, request_reversible=True)
         if WarehouseDispatch.objects.filter(reverses=original).exists():
             raise DeliveryError(
                 'ALREADY_REVERSED', 'Esta entrega ya fue anulada.',
@@ -801,7 +1001,7 @@ def reverse_delivery(request_id, dispatch_id, user, *, reason: str, movement_dat
                     }
                     for number, m in enumerate(movements, start=1)
                 ],
-                warehouse=out_group.warehouse,
+                warehouse=out_group.warehouse_obj or as_warehouse(out_group.warehouse, out_group.project_id),
                 project_id=out_group.project_id,
                 source_type='RETURN',
                 supplier_name='',
@@ -813,6 +1013,10 @@ def reverse_delivery(request_id, dispatch_id, user, *, reason: str, movement_dat
             )
         except ValueError as exc:   # entry above the maximum stock the column can hold
             raise DeliveryError('REVERSE_FAILED', str(exc)) from exc
+        if transfer is not None:
+            transfers.cancel_with_delivery(
+                user=user, transfer=transfer, entry_group=entry, reason=reason or 'Entrega anulada.',
+            )
 
         reversal = WarehouseDispatch.objects.create(
             request=request,
@@ -820,6 +1024,7 @@ def reverse_delivery(request_id, dispatch_id, user, *, reason: str, movement_dat
             dispatched_by=user,
             dispatch_number=entry.group_number,
             origin=original.origin,
+            origin_warehouse=entry.warehouse_obj,
             destination_project=original.destination_project,
             destination_department=original.destination_department,
             dispatch_guide_number=guide,

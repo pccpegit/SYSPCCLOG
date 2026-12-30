@@ -31,7 +31,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from apps.rq.permissions import get_accessible_requests_queryset
-from apps.warehouse.permissions import CanReverseDelivery, IsWarehouseRole
+from apps.warehouse.permissions import CanReverseDelivery, IsWarehouseRole, OperatesCentralWarehouse
 from apps.warehouse.query_guard import RejectNulQueryParamsMixin
 from apps.warehouse.serializers_rq import (
     DeliverInputSerializer,
@@ -39,6 +39,8 @@ from apps.warehouse.serializers_rq import (
     PickingSerializer,
     ReverseInputSerializer,
 )
+from apps.warehouse.serializers_warehouses import warehouse_ref
+from apps.warehouse.services import access
 from apps.warehouse.services import rq_fulfillment as fulfillment
 from apps.warehouse.services.guides import GuideNumberBusyError
 from apps.warehouse.services.rq_picking import build_picking, picking_statuses
@@ -111,17 +113,29 @@ def _integrity_error(exc, request, rq_id, event):
     )
 
 
+def _transfer_ref(transfer) -> dict | None:
+    if transfer is None:
+        return None
+    return {
+        'id': transfer.pk,
+        'transfer_number': transfer.transfer_number,
+        'status': transfer.status,
+        'status_display': transfer.get_status_display(),
+        'destination': warehouse_ref(transfer.destination),
+    }
+
+
 class PendingRequestDeliveryViewSet(RejectNulQueryParamsMixin, viewsets.ViewSet):
     """Picking, entregas por tandas y reversas de un RQ en la etapa de almacén."""
 
-    permission_classes = [IsAuthenticated, IsWarehouseRole]
+    permission_classes = [IsAuthenticated, IsWarehouseRole, OperatesCentralWarehouse]
     lookup_field = 'pk'
     lookup_url_kwarg = 'rq_id'
     lookup_value_regex = r'\d+'
 
     def get_permissions(self):
         if self.action == 'reverse_delivery':
-            return [IsAuthenticated(), IsWarehouseRole(), CanReverseDelivery()]
+            return [IsAuthenticated(), IsWarehouseRole(), OperatesCentralWarehouse(), CanReverseDelivery()]
         return super().get_permissions()
 
     def get_throttles(self):
@@ -157,6 +171,7 @@ class PendingRequestDeliveryViewSet(RejectNulQueryParamsMixin, viewsets.ViewSet)
     @action(detail=True, methods=['get'], url_path='picking')
     def picking(self, request, rq_id=None):
         rq = self._get_request(request, rq_id)
+        access.require_central_value(request.query_params.get('warehouse'))
         if rq.status not in picking_statuses():
             return _error(fulfillment.DeliveryError(
                 'INVALID_STATE',
@@ -192,6 +207,7 @@ class PendingRequestDeliveryViewSet(RejectNulQueryParamsMixin, viewsets.ViewSet)
                 [dict(line) for line in data['lines']],
                 movement_date=data.get('movement_date'),
                 notes=data.get('notes', ''),
+                expected_destination_mode=data.get('expected_destination_mode'),
             )
         except fulfillment.DeliveryError as exc:
             return _error(exc, request, rq_id)
@@ -203,7 +219,9 @@ class PendingRequestDeliveryViewSet(RejectNulQueryParamsMixin, viewsets.ViewSet)
         except Exception:
             return _unexpected(request, rq_id, 'warehouse.rq_delivery.failed')
 
-        return self._created(request, rq_id, result.dispatch.pk)
+        return self._created(
+            request, rq_id, result.dispatch.pk, transfer=_transfer_ref(result.transfer),
+        )
 
     # -- reverse ------------------------------------------------------------------
 
@@ -235,8 +253,10 @@ class PendingRequestDeliveryViewSet(RejectNulQueryParamsMixin, viewsets.ViewSet)
 
         return self._created(request, rq_id, reversal.pk)
 
-    def _created(self, request, rq_id, dispatch_id):
+    def _created(self, request, rq_id, dispatch_id, **extra):
         picking = self._fresh_picking(request, rq_id)
         delivery = next(d for d in picking['deliveries'] if d['id'] == dispatch_id)
-        payload = DeliveryResultSerializer({'delivery': delivery, 'picking': picking}).data
+        payload = DeliveryResultSerializer(
+            {'delivery': delivery, 'picking': picking, **extra},
+        ).data
         return _no_store(Response(payload, status=status.HTTP_201_CREATED))

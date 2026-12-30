@@ -123,7 +123,6 @@ describe('EntradaPage — registro', () => {
     await waitFor(() => expect(api.registerEntryBatch).toHaveBeenCalledTimes(1));
     expect(api.registerEntryBatch).toHaveBeenCalledWith({
       items: [{ inventory: 1, quantity: 5, tag: 'TAG-9' }],
-      warehouse: 'CENTRAL',
       source_type: 'PURCHASE',
       movement_date: localISODate(),
       supplier_name: 'Proveedor de prueba',
@@ -131,7 +130,7 @@ describe('EntradaPage — registro', () => {
       guide_number: 'T001-000123',
       invoice_number: 'F001-000999',
       notes: 'Llegó completo',
-    });
+    }, 1);
 
     expect(await screen.findByRole('heading', { name: 'Ingreso registrado' })).toBeInTheDocument();
     expect(screen.getByText('ENT-2026-G0001')).toBeInTheDocument();

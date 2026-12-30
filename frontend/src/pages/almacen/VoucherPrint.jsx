@@ -1,10 +1,11 @@
+import { useWarehouseErrors } from '../../context/useActiveWarehouse';
+import { warehouseName } from '../../utils/almacen';
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Printer } from 'lucide-react';
 import { getVoucher } from '../../api/almacen';
 import { ucFirst, formatDateLong } from '../../utils/format';
 import { formatISODate } from '../../utils/almacen';
-import { WAREHOUSE_LABELS_FULL as WAREHOUSE_LABELS } from '../../data/almacenConstants';
 import { btnPrimary } from '../../components/almacen/uiStyles';
 
 // El vale es un documento firmado: al imprimir SIEMPRE sale en negro sobre blanco,
@@ -40,7 +41,7 @@ const PRINT_STYLES = `
 
 const DESTINATION_LABELS = {
   PROJECT: 'Proyecto', DEPARTMENT: 'Área / Departamento', EMPLOYEE: 'Colaborador',
-  TRANSFER_OUT: 'Transferencia interna', ADJUSTMENT: 'Ajuste',
+  TRANSFER_OUT: 'Transferencia interna', ADJUSTMENT: 'Ajuste', WAREHOUSE: 'Almacén',
 };
 
 
@@ -70,6 +71,7 @@ function InfoLine({ label, value }) {
 export default function VoucherPrint() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const { describe } = useWarehouseErrors();
   const [voucher, setVoucher] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError]     = useState('');
@@ -77,9 +79,9 @@ export default function VoucherPrint() {
   useEffect(() => {
     getVoucher(id)
       .then((res) => setVoucher(res.data))
-      .catch(() => setError('No se pudo cargar el vale de egreso.'))
+      .catch((err) => setError(describe(err, 'No se pudo cargar el vale de egreso.', { onlyKnownCodes: true })))
       .finally(() => setLoading(false));
-  }, [id]);
+  }, [id, describe]);
 
   if (loading) {
     return (
@@ -100,6 +102,7 @@ export default function VoucherPrint() {
   }
 
   const items = voucher?.items ?? [];
+  const storeName = warehouseName(voucher);
 
   return (
     <>
@@ -119,13 +122,18 @@ export default function VoucherPrint() {
         {/* Voucher */}
         <div id="voucher-print" className="bg-white rounded-2xl border border-gray-200 p-7 sm:p-10 space-y-7">
           {/* Header */}
-          <div className="flex items-start justify-between pb-5 border-b-2 border-gray-900 dark:border-gray-300">
+          <div className="flex items-start justify-between gap-4 pb-5 border-b-2 border-gray-900 dark:border-gray-300">
             <div>
               <h1 className="text-2xl font-black text-gray-900 tracking-tight font-display">PCC S.A.C.</h1>
               <p className="text-xs text-gray-500 mt-0.5">Proyectos, Construcción &amp; Comisionamiento</p>
+              <p className="text-sm font-bold text-gray-900 mt-2">
+                <span className="font-semibold text-gray-600">Almacén de origen: </span>{storeName || 'No registrado'}
+              </p>
             </div>
-            <div className="text-right">
-              <p className="text-sm font-bold text-gray-600 uppercase tracking-[0.15em]">Vale de Egreso</p>
+            <div className="text-right shrink-0">
+              <p className="text-sm font-bold text-gray-600 uppercase tracking-[0.15em]">
+                {voucher?.destination_type === 'WAREHOUSE' ? 'Guía de traslado' : 'Vale de Egreso'}
+              </p>
               <p className="text-2xl font-black text-emerald-700 dark:text-emerald-300 mt-1 tabular-nums">#{voucher?.movement_number ?? voucher?.id}</p>
             </div>
           </div>
@@ -139,7 +147,6 @@ export default function VoucherPrint() {
             {voucher?.internal_guide_number && <InfoLine label="N° de guía" value={voucher.internal_guide_number} />}
             <InfoLine label="N° de vale" value={voucher?.voucher_number || (voucher?.internal_guide_number ? '—' : 'Sin vale')} />
             <InfoLine label="Tipo de destino" value={DESTINATION_LABELS[voucher?.destination_type] ?? voucher?.destination_type} />
-            <InfoLine label="Almacén" value={WAREHOUSE_LABELS[voucher?.warehouse] ?? voucher?.warehouse} />
             <InfoLine label="Destino" value={voucher?.destination_detail} />
             <InfoLine label="Solicitado por" value={voucher?.requested_by} />
             <InfoLine label="Registrado por" value={voucher?.registered_by_name ?? voucher?.registered_by} />
@@ -193,7 +200,10 @@ export default function VoucherPrint() {
 
           {/* Signatures */}
           <div className="grid grid-cols-3 gap-8 pt-10 mt-4 border-t border-gray-200">
-            {['Entregó', 'Recibió', 'Autorizó'].map((label) => (
+            {(voucher?.destination_type === 'WAREHOUSE'
+              ? ['Entregado por', 'Transportado por', 'Recibido por']
+              : ['Entregó', 'Recibió', 'Autorizó']
+            ).map((label) => (
               <div key={label} className="flex flex-col items-center gap-2">
                 <div className="w-full border-b-2 border-gray-400 h-12" />
                 <p className="text-xs font-bold text-gray-600 uppercase tracking-wider">{label}</p>

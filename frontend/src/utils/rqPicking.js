@@ -3,6 +3,7 @@
 // y traduce los códigos de error de negocio a frases accionables.
 import { ROLE_LABELS } from '../data/constants';
 import { extractCodedDetail, extractFieldErrors } from './apiErrors';
+import { destinationChange } from './transfers';
 import { formatISODate, formatQty, isIntegerUnit, localISODate, validateQuantity } from './almacen';
 
 export const NOTES_MAX_LENGTH = 300;
@@ -139,6 +140,7 @@ const CODE_FALLBACKS = {
   INVALID_DATE: 'La fecha indicada no es válida para esta operación.',
   DUPLICATE_DELIVERY: 'Esta entrega ya se registró hace unos segundos. Revise el historial del requerimiento.',
   ALREADY_REVERSED: 'Esta entrega ya fue anulada.',
+  DELIVERY_ALREADY_RECEIVED: 'La entrega ya viajó a la obra y el traslado no está en tránsito: no se puede anular. Revise el traslado en «Traslados».',
   NOT_REVERSIBLE: 'Esta entrega no se puede anular.',
   REVERSE_FAILED: 'No se pudo anular la entrega y no se modificó nada. Intente de nuevo.',
   VOUCHER_NUMBER_CONFLICT: 'Otro usuario registró un movimiento al mismo tiempo. Intente de nuevo.',
@@ -175,6 +177,15 @@ export function describeDeliveryError(err) {
   }
   const code = data && typeof data === 'object' && typeof data.code === 'string' ? data.code : '';
   const out = { ...base, code, refresh: REFRESH_CODES.has(code) };
+
+  const changed = destinationChange(err);
+  if (changed) return { ...out, message: changed.message, destination: changed.destination };
+  // La anulación se negó por el traslado: el diálogo queda abierto para leer la explicación.
+  if (data?.transfer) {
+    out.refresh = false;
+    out.stale = true;
+  }
+  if (code === 'DELIVERY_ALREADY_RECEIVED') out.stale = true;
 
   if (code === 'DELIVERY_LINES_INVALID') {
     const lines = Array.isArray(data.lines) ? data.lines : [];

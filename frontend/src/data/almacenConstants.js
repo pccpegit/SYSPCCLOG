@@ -30,24 +30,6 @@ export const ITEM_TYPE_COLORS = {
   CONSUMABLE: 'bg-teal-50 text-teal-700 ring-teal-100 dark:bg-teal-500/10 dark:text-teal-300 dark:ring-teal-500/30',
 };
 
-export const WAREHOUSE_LABELS = {
-  CENTRAL: 'Central',
-  SITE:    'Obra',
-  OFFICE:  'Oficina',
-};
-
-export const WAREHOUSE_LABELS_FULL = {
-  CENTRAL: 'Almacén Central',
-  SITE:    'Almacén de Obra',
-  OFFICE:  'Oficina',
-};
-
-export const WAREHOUSES = [
-  { value: 'CENTRAL', label: 'Almacén Central' },
-  { value: 'SITE',    label: 'Almacén de Obra' },
-  { value: 'OFFICE',  label: 'Oficina' },
-];
-
 export const MOVEMENT_CONFIG = {
   ENTRY:      { label: 'Ingreso',  icon: ArrowDownToLine, bg: 'bg-emerald-50 dark:bg-emerald-500/10', text: 'text-emerald-700 dark:text-emerald-300', ring: 'ring-emerald-100 dark:ring-emerald-500/30', iconColor: 'text-emerald-600 dark:text-emerald-400', sign: '+', signColor: 'text-emerald-600 dark:text-emerald-400' },
   EXIT:       { label: 'Egreso',   icon: ArrowUpFromLine, bg: 'bg-red-50 dark:bg-red-500/10',         text: 'text-red-700 dark:text-red-300',         ring: 'ring-red-100 dark:ring-red-500/30',         iconColor: 'text-rose-600 dark:text-rose-400',       sign: '-', signColor: 'text-rose-600 dark:text-rose-400' },
@@ -59,7 +41,7 @@ export const MOVEMENT_CONFIG = {
 export const ENTRY_SOURCES = [
   { value: 'PURCHASE',     label: 'Compra' },
   { value: 'RETURN',       label: 'Devolución' },
-  { value: 'TRANSFER_IN',  label: 'Transferencia entrante' },
+  { value: 'TRANSFER_IN',  label: 'Transferencia interna (entre pisos)' },
   { value: 'INITIAL_LOAD', label: 'Carga inicial' },
   { value: 'ADJUSTMENT',   label: 'Ajuste' },
 ];
@@ -78,3 +60,6 @@ export const FLOOR_OPTIONS = [
 
 // Destino que usa su libro para las transferencias entre pisos.
 export const INTERNAL_TRANSFER_DESTINATION = { 1: 'ALM - PRIMER PISO', 2: 'ALM - SEGUNDO PISO' };
+
+/** Largo máximo de la ubicación en texto libre de un almacén que no es el Central (SYSPCC-046). */
+export const SITE_LOCATION_MAX = 60;

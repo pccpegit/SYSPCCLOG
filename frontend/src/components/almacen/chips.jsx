@@ -28,6 +28,17 @@ export function LocationChip({ item }) {
   );
 }
 
+/** Ubicación en texto libre de un almacén de obra (SYSPCC-046). */
+export function SiteLocationChip({ location }) {
+  if (!location) return <Chip tone="gray" icon={MapPinOff}>Sin ubicación</Chip>;
+  return (
+    <span className="inline-flex items-center gap-1 text-xs font-semibold text-gray-700 break-all">
+      <MapPin size={12} className="shrink-0 text-gray-400" aria-hidden="true" />
+      <span>Ubicación: <span>{location}</span></span>
+    </span>
+  );
+}
+
 /**
  * Celda «N° de vale / guía» de un movimiento (SYSPCC-041). La guía automática (`internal_guide_number`)
  * es el identificador real y va SIEMPRE primero; el N° de vale físico es un texto libre (histórico o

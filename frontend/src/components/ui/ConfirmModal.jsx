@@ -119,14 +119,14 @@ export default function ConfirmModal({
             ref={cancelRef}
             type="button"
             onClick={onCancel}
-            className="flex-1 px-4 py-2.5 border border-gray-200 rounded-xl text-sm font-bold text-gray-700 hover:bg-gray-50 font-display"
+            className="flex-1 min-h-11 px-4 py-2.5 border border-gray-200 rounded-xl text-sm font-bold text-gray-700 hover:bg-gray-50 font-display"
           >
             {cancelText}
           </button>
           <button
             type="button"
             onClick={onConfirm}
-            className={`flex-1 px-4 py-2.5 rounded-xl text-sm font-bold text-white shadow-sm font-display ${confirmColor}`}
+            className={`flex-1 min-h-11 px-4 py-2.5 rounded-xl text-sm font-bold text-white shadow-sm font-display ${confirmColor}`}
           >
             {confirmText}
           </button>

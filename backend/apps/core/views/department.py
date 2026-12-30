@@ -2,6 +2,9 @@
 Department, AnnualPlan, and AnnualPlanLine viewsets.
 """
 
+import logging
+
+from django.db.models import ProtectedError
 from rest_framework import viewsets
 from rest_framework.permissions import IsAuthenticated
 from django_filters.rest_framework import DjangoFilterBackend
@@ -15,6 +18,9 @@ from apps.core.serializers.department import (
     AnnualPlanLineSerializer,
 )
 from apps.core.permissions import IsAdminOrReadOnly
+from apps.core.exceptions import ResourceInUseError
+
+logger = logging.getLogger(__name__)
 
 
 @extend_schema_view(
@@ -33,6 +39,20 @@ class DepartmentViewSet(viewsets.ModelViewSet):
     filter_backends = [DjangoFilterBackend, SearchFilter]
     filterset_fields = ['is_active']
     search_fields = ['code', 'name']
+
+    def perform_destroy(self, instance):
+        # SYSPCC-043: a warehouse (and other records) protect their department.
+        try:
+            super().perform_destroy(instance)
+        except ProtectedError as exc:
+            logger.warning(
+                'core.department.delete_blocked department_id=%s user_id=%s',
+                instance.pk, self.request.user.pk,
+            )
+            raise ResourceInUseError(
+                'No se puede eliminar el departamento porque tiene un almacén u otros registros '
+                'asociados. Desactívelo en su lugar.'
+            ) from exc
 
 
 @extend_schema_view(

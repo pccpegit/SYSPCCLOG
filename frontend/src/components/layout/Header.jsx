@@ -40,7 +40,8 @@ function getAvatarColor(name) {
   return AVATAR_COLORS[Math.abs(hash) % AVATAR_COLORS.length];
 }
 
-export default function Header({ onMenuClick }) {
+/** `menuCount` / `menuNotice`: aviso sobre el botón del menú, que en tableta tapa las insignias. */
+export default function Header({ onMenuClick, leading = null, menuCount = 0, menuNotice = '' }) {
   const { currentUser, logout, primaryRole } = useAuth();
   const navigate = useNavigate();
 
@@ -73,14 +74,19 @@ export default function Header({ onMenuClick }) {
       {/* Hamburger — mobile only */}
       <button
         onClick={onMenuClick}
-        className="lg:hidden p-2 -ml-1 rounded-xl text-gray-500 hover:text-gray-700 hover:bg-gray-100 active:scale-90 active:bg-gray-200 transition-all duration-150 shrink-0"
-        aria-label="Abrir menú"
+        className="relative lg:hidden p-2 -ml-1 rounded-xl text-gray-500 hover:text-gray-700 hover:bg-gray-100 active:scale-90 active:bg-gray-200 transition-all duration-150 shrink-0"
+        aria-label={menuCount > 0 ? `Abrir menú: ${menuNotice}` : 'Abrir menú'}
       >
         <Menu size={22} />
+        {menuCount > 0 && (
+          <span aria-hidden="true" className="absolute -top-0.5 -right-0.5 min-w-5 rounded-full bg-amber-400 px-1 text-center text-[11px] font-bold leading-5 tabular-nums text-gray-950 ring-2 ring-white dark:ring-gray-900">
+            {menuCount}
+          </span>
+        )}
       </button>
 
-      {/* Spacer */}
-      <div className="flex-1" />
+      {/* Spacer (SYSPCC-045: el módulo de almacén pone aquí su selector) */}
+      <div className="flex-1 min-w-0">{leading}</div>
 
       {/* Notification bell */}
       <button

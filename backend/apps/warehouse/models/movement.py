@@ -36,6 +36,16 @@ class MovementGroup(models.Model):
         max_length=10,
         choices=WarehouseOriginChoices.choices,
     )
+    # SYSPCC-043: ``warehouse`` above is the legacy mirror of this FK.
+    warehouse_obj = models.ForeignKey(
+        'warehouse.Warehouse',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        db_index=False,  # covered by the composite index
+        related_name='movement_groups',
+        verbose_name=_('almacén asignado'),
+    )
     project = models.ForeignKey(
         'core.Project',
         on_delete=models.SET_NULL,
@@ -118,6 +128,9 @@ class MovementGroup(models.Model):
         verbose_name = _('vale de movimiento')
         verbose_name_plural = _('vales de movimiento')
         ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['warehouse_obj', '-created_at'], name='movgroup_wh_created_idx'),
+        ]
         constraints = [
             # Los NULL históricos no chocan entre sí (PostgreSQL y SQLite).
             models.UniqueConstraint(fields=['internal_guide_number'], name='uniq_movgroup_internal_guide'),
@@ -191,6 +204,16 @@ class InventoryMovement(models.Model):
         _('almacén'),
         max_length=10,
         choices=WarehouseOriginChoices.choices,
+    )
+    # SYSPCC-043: ``warehouse`` above is the legacy mirror of this FK.
+    warehouse_obj = models.ForeignKey(
+        'warehouse.Warehouse',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        db_index=False,  # covered by the composite index
+        related_name='movements',
+        verbose_name=_('almacén asignado'),
     )
     project = models.ForeignKey(
         'core.Project',
@@ -314,6 +337,7 @@ class InventoryMovement(models.Model):
             models.Index(fields=['inventory', '-created_at']),
             models.Index(fields=['movement_type', '-created_at']),
             models.Index(fields=['warehouse', '-created_at']),
+            models.Index(fields=['warehouse_obj', '-created_at'], name='invmov_wh_created_idx'),
             models.Index(fields=['inventory', 'movement_date'], name='invmov_inv_date_idx'),
             models.Index(fields=['movement_type', 'movement_date'], name='invmov_type_date_idx'),
         ]

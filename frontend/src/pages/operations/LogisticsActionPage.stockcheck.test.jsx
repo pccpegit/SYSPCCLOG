@@ -628,3 +628,23 @@ describe('LogisticsActionPage — contraste de los botones del diálogo de confi
     expect(within(dialog).queryByRole('button', { name: 'Volver y revisar' })).not.toBeInTheDocument();
   });
 });
+
+describe('LogisticsActionPage — stock en el almacén de la obra (SYSPCC-048)', () => {
+  it('muestra el dato informativo, «—» si es null y la ayuda', async () => {
+    const availability = buildAvailability();
+    availability.items[0].project_warehouse_stock = '4.500';
+    availability.items[1].project_warehouse_stock = null;
+    requestsApi.getStockAvailability.mockResolvedValue({ data: availability });
+    renderPage();
+    await waitForPanel();
+
+    const table = screen.getByRole('table');
+    const header = within(table).getByRole('columnheader', { name: 'Stock en el almacén de obra' });
+    expect(header).toHaveAccessibleDescription(/solo informativo: no cambia la decisión de stock/);
+    const column = within(table).getAllByRole('columnheader').indexOf(header);
+    const cells = within(table).getAllByRole('row').slice(1).map((r) => within(r).getAllByRole('cell')[column]);
+    await waitFor(() => expect(cells[0]).toHaveTextContent('4.5'));
+    expect(cells[1]).toHaveTextContent('—');
+    expect(cells[1]).toHaveTextContent('Sin dato');
+  });
+});

@@ -74,10 +74,10 @@ describe('KardexPage — periodo y edición', () => {
     expect(screen.queryByRole('button', { name: /limpiar fechas/i })).not.toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText('Desde'), { target: { value: '2026-10-01' } });
-    await waitFor(() => expect(api.getKardex).toHaveBeenLastCalledWith('5', { date_from: '2026-10-01' }));
+    await waitFor(() => expect(api.getKardex).toHaveBeenLastCalledWith('5', { date_from: '2026-10-01' }, 1));
     await user.click(await screen.findByRole('button', { name: /limpiar fechas/i }));
 
-    await waitFor(() => expect(api.getKardex).toHaveBeenLastCalledWith('5', {}));
+    await waitFor(() => expect(api.getKardex).toHaveBeenLastCalledWith('5', {}, 1));
     expect(screen.getByLabelText('Desde')).toHaveValue('');
     expect(screen.queryByRole('button', { name: /limpiar fechas/i })).not.toBeInTheDocument();
   });

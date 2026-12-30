@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { renderWithProviders } from '../../test/renderWithProviders';
 import { SUMMARY } from '../../test/almacenFixtures';
 import { addDaysISO, localISODate } from '../../utils/almacen';
+import { OBRA_A } from '../../test/warehouseFixtures';
 import AlmacenDashboardPage from './AlmacenDashboardPage';
 import { useAuth } from '../../context/useAuth';
 import * as api from '../../api/almacen';
@@ -44,7 +45,7 @@ describe('AlmacenDashboardPage', () => {
     await screen.findByText('Egresos sin vale');
     expect(api.getMovements).toHaveBeenCalledWith({
       no_voucher: 'true', date_from: addDaysISO(localISODate(), -30), page_size: 1,
-    });
+    }, 1);
   });
 
   it('separa "Bajo mínimo" de "Sin stock"', async () => {
@@ -75,7 +76,7 @@ describe('AlmacenDashboardPage', () => {
     unmount();
 
     useAuth.mockReturnValue({ userRoles: ['SITE_WAREHOUSE'] });
-    const second = renderWithProviders(<AlmacenDashboardPage />);
+    const second = renderWithProviders(<AlmacenDashboardPage />, { warehouse: { active: OBRA_A } });
     await screen.findAllByText('Egresos sin vale');
     expect(screen.queryByRole('link', { name: /importar excel/i })).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: /registrar entrega/i })).toBeInTheDocument();

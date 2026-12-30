@@ -23,7 +23,9 @@ const COUNT = {
 
 const RQ_DETAIL = {
   id: 7, rq_number: 'RQ-2026-0007', status: 'IN_STOCK', flow: 'OPERATIONS', priority: 'NORMAL',
-  project: { name: 'Proyecto Prueba' }, requested_by: { full_name: 'Luis Prueba Dos' },
+  // Same shape as RequestDetailSerializer: ids plus the *_name fields.
+  project: 3, project_name: 'Proyecto Prueba', department: null, department_name: null,
+  requested_by: 15, requested_by_name: 'Luis Prueba Dos',
   items: [{ id: 11, description: 'Casco de seguridad blanco', quantity: '10.000', unit: 'EA', supply_source: 'STOCK' }],
 };
 
@@ -107,6 +109,14 @@ describe('PendientesPage — panel de acciones', () => {
     await user.click(await screen.findByRole('button', { name: 'Gestionar RQ-2026-0007' }));
     return screen.findByRole('dialog');
   }
+
+  it('el panel nombra el proyecto y a quien lo pidió, no sus ids (SYSPCC-050)', async () => {
+    const user = userEvent.setup();
+    const dialog = await openPanel(user);
+    expect(await within(dialog).findByText('Proyecto Prueba')).toBeInTheDocument();
+    expect(within(dialog).getByText('Luis Prueba Dos')).toBeInTheDocument();
+    expect(within(dialog).queryByText('15')).not.toBeInTheDocument();
+  });
 
   it('lee available_actions y consulta con el rol del usuario', async () => {
     const user = userEvent.setup();

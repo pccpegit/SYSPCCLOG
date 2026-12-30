@@ -16,7 +16,7 @@ beforeEach(() => {
   useAuth.mockReturnValue({ userRoles: ['CENTRAL_WAREHOUSE'] });
   api.getSummary.mockResolvedValue({ data: SUMMARY });
   api.getAlerts.mockResolvedValue({ data: [] });
-  api.getMovementSummary.mockResolvedValue({ data: { results: [], meta: { totals: { closing: 6857 } } } });
+  api.getMovementSummary.mockResolvedValue({ data: { results: [], meta: { totals: { closing: -120, current: 6857 } } } });
   api.getMovements.mockResolvedValue({ data: { count: 0, results: [] } });
 });
 

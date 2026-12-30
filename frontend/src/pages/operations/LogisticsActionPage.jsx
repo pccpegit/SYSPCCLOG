@@ -455,10 +455,8 @@ function SelectQuotePanel({ requestId, items, submitting, notes, onNotes, onActi
   const quotableItems = purchaseItems.length > 0 ? purchaseItems : items;
 
   useEffect(() => {
-    import('../../api/suppliers').then(({ getSuppliers }) => {
-      getSuppliers({ page_size: 50 }).then(({ data }) => {
-        setSuppliers(data.results ?? data ?? []);
-      }).catch(() => {});
+    import('../../api/suppliers').then(({ getAllSuppliers }) => {
+      getAllSuppliers().then(setSuppliers).catch(() => {});
     });
   }, []);
 
@@ -644,7 +642,10 @@ function SelectQuotePanel({ requestId, items, submitting, notes, onNotes, onActi
                       setShowNewSupplier(false);
                       setNewSupplier({ ruc: '', business_name: '', trade_name: '', contact_name: '', contact_email: '', contact_phone: '', category: '' });
                     } catch (err) {
-                      alert(err.response?.data?.ruc?.[0] || 'Error al crear proveedor');
+                      // Field errors arrive under `detail` (project error envelope).
+                      const detail = err.response?.data?.detail;
+                      const fieldErrors = detail && typeof detail === 'object' ? Object.values(detail).flat() : [];
+                      alert(detail?.ruc?.[0] || fieldErrors.find((m) => typeof m === 'string') || 'Error al crear proveedor');
                     } finally {
                       setSavingSupplier(false);
                     }

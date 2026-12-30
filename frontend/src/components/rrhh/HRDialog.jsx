@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 
 // Shared counter so nested dialogs (drawer + confirmation) restore the page
@@ -30,6 +31,10 @@ const FOCUSABLE =
  * SYSPCC-023: `variant="drawer"` renders a right-side panel (scrollable body,
  * sticky footer) with the same focus trap/Esc/return-focus behavior; its
  * initial focus goes to the title (`titleRef` also lets the caller refocus it).
+ * SYSPCC-050: rendered in <body>, like ConfirmModal. The page wrapper keeps a
+ * `transform` after its enter animation (.page-fade-in), which made it the
+ * containing block of this `fixed` overlay: the dialog was sized and clipped to
+ * the page content instead of covering the viewport.
  */
 export default function HRDialog({
   open,
@@ -125,7 +130,7 @@ export default function HRDialog({
     </p>
   );
 
-  return (
+  return createPortal(
     <div className={isDrawer ? 'fixed inset-0 z-50 flex justify-end' : 'fixed inset-0 z-50 flex items-center justify-center p-4'}>
       <div
         className="absolute inset-0 bg-black/40 backdrop-blur-sm"
@@ -172,6 +177,7 @@ export default function HRDialog({
           </>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

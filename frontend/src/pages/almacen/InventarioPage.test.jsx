@@ -24,7 +24,7 @@ beforeEach(() => {
   api.getInventory.mockResolvedValue(page(ITEMS));
   api.getCategories.mockResolvedValue({ data: ['EPP', 'Otros'] });
   api.getSummary.mockResolvedValue({ data: SUMMARY });
-  api.getMovementSummary.mockResolvedValue({ data: { results: [], meta: { totals: { closing: 6857 } } } });
+  api.getMovementSummary.mockResolvedValue({ data: { results: [], meta: { totals: { closing: -120, current: 6857 } } } });
   api.getLocationLayout.mockResolvedValue({ data: LAYOUT });
 });
 

@@ -128,7 +128,8 @@ export default function InventarioPage() {
         totalItems: summary.status === 'fulfilled' ? summary.value.data?.total_items : null,
         zeroStock: summary.status === 'fulfilled' ? summary.value.data?.zero_stock_count : null,
         pending: summary.status === 'fulfilled' ? summary.value.data?.pending_location_count : null,
-        units: units.status === 'fulfilled' ? units.value.data?.meta?.totals?.closing : null,
+        // Real stock (InventoryStock), not what the movements add up to (SYSPCC-050).
+        units: units.status === 'fulfilled' ? units.value.data?.meta?.totals?.current : null,
       });
     });
     return () => { alive = false; };

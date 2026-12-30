@@ -183,10 +183,10 @@ function ActionPanel({ rq: card, actingRole, consult, onClose, onSuccess }) {
                 <span className="text-xs text-gray-500">{rq.flow === 'OPERATIONS' ? 'Operaciones' : 'Administración'}</span>
               </div>
               <p className="text-xs text-gray-600 font-medium">
-                {rq.project?.name ?? rq.department?.name ?? '—'}
+                {rq.project_name ?? rq.department_name ?? '—'}
                 {rq.fecha_necesidad && <span className="text-gray-500 font-normal"> · Necesidad: {rq.fecha_necesidad}</span>}
               </p>
-              <p className="text-xs text-gray-500">Solicitado por: <span className="text-gray-700 font-medium">{rq.requested_by?.full_name ?? rq.requested_by}</span></p>
+              <p className="text-xs text-gray-500">Solicitado por: <span className="text-gray-700 font-medium">{rq.requested_by_name || '—'}</span></p>
             </div>
           )}
 

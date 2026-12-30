@@ -158,7 +158,8 @@ export default function AlmacenDashboardPage() {
       status: 'ready',
       summary: summary.value.data,
       alerts: alertRows,
-      units: units.status === 'fulfilled' ? units.value.data?.meta?.totals?.closing ?? null : null,
+      // Real stock (InventoryStock), not what the movements add up to (SYSPCC-050).
+      units: units.status === 'fulfilled' ? units.value.data?.meta?.totals?.current ?? null : null,
       noVoucher: noVoucher.status === 'fulfilled' ? noVoucher.value.data?.count ?? null : null,
       transfers: transfers.status === 'fulfilled' ? transfers.value?.data ?? null : null,
     });

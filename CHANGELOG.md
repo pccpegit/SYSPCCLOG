@@ -4,6 +4,21 @@ Todos los cambios relevantes de SYSPCC se registran aquí. Formato [Keep a Chang
 
 ## [Sin publicar]
 
+## [1.2.1] - 2026-12-30
+
+Correcciones detectadas al preparar la capacitación de Almacén y Logística (SYSPCC-050). Sin migraciones.
+
+### Corregido
+- Logística (Coordinador, Supervisor y Jefe) ya puede registrar un proveedor con «+ Nuevo» al agregar una cotización; antes el sistema respondía «Error al crear proveedor» salvo para un administrador. Editar y eliminar proveedores sigue reservado al administrador (SYSPCC-050).
+- Al registrar un proveedor con un RUC repetido o mal escrito, el aviso dice cuál es el problema (SYSPCC-050).
+- La lista de proveedores de la cotización muestra todos los proveedores registrados; antes solo los primeros 20 (SYSPCC-050).
+- Los paneles y ventanas del almacén y de Recursos Humanos («Gestionar» en RQ Pendientes, anular un traslado, crear un almacén, entre otros) cubren toda la ventana; antes quedaban recortados al contenido de la página y había que desplazarse dentro de ellos (SYSPCC-050).
+- El panel «Gestionar» de RQ Pendientes muestra el proyecto o departamento y el nombre de quien pidió el requerimiento; antes mostraba «—» y un número (SYSPCC-050).
+- «Unidades en stock», en el Dashboard del almacén y en la cabecera de Inventario, muestra el stock real; antes sumaba los movimientos y difería cuando había stock sin movimiento que lo respaldara (SYSPCC-050).
+
+### Seguridad
+- El RUC de un proveedor se valida en el servidor (11 dígitos) y el alta deja registro de quién la hizo (SYSPCC-050).
+
 ## [1.2.0] - 2026-12-29
 
 Multi-almacén: un almacén por obra además del Almacén Central, cada almacenero con el suyo, y traslados entre almacenes (SYSPCC-043 a SYSPCC-048).
@@ -112,6 +127,8 @@ Primera versión en producción (DigitalOcean App Platform). Reúne SYSPCC-001 a
 - El login ya no trae precargada la contraseña de los usuarios demo (SYSPCC-036).
 - CSRF double-submit en la autenticación por cookie, tokens de OneDrive cifrados en reposo y sin credenciales en el repositorio (SYSPCC-015 a 017).
 
-[Sin publicar]: https://github.com/pccpegit/SYSPCCLOG/compare/v1.1.0...develop
+[Sin publicar]: https://github.com/pccpegit/SYSPCCLOG/compare/v1.2.1...develop
+[1.2.1]: https://github.com/pccpegit/SYSPCCLOG/compare/v1.2.0...v1.2.1
+[1.2.0]: https://github.com/pccpegit/SYSPCCLOG/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/pccpegit/SYSPCCLOG/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/pccpegit/SYSPCCLOG/releases/tag/v1.0.0

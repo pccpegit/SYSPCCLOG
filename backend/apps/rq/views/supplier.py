@@ -50,8 +50,9 @@ class NumberingConflict(APIException):
 )
 class SupplierViewSet(viewsets.ModelViewSet):
     """
-    FIX-08: Write operations (create/update/delete) require admin or logistics staff.
-    All authenticated users may read supplier data.
+    FIX-08 / SYSPCC-050: creating a supplier requires logistics staff or a Django
+    admin; updating and deleting require a Django admin. All authenticated users
+    may read supplier data.
 
     SYSPCC-011 FIX 1 (evaluated, intentionally NOT scoped): Supplier is global
     vendor master data (RUC/business name/contact) with no FK back to Request,
@@ -73,8 +74,17 @@ class SupplierViewSet(viewsets.ModelViewSet):
     def get_permissions(self):
         if self.request.method in SAFE_METHODS:
             return [IsAuthenticated()]
-        # Writes require admin or logistics staff
+        # SYSPCC-050: logistics registers a new vendor while quoting («+ Nuevo»
+        # on the quotation form). Editing or deleting the shared vendor master
+        # stays with Django admins.
+        if self.action == 'create':
+            return [IsAuthenticated(), (IsLogisticsStaff | IsAdminOrReadOnly)()]
         return [IsAuthenticated(), IsAdminOrReadOnly()]
+
+    def perform_create(self, serializer):
+        supplier = serializer.save()
+        # Supplier has no author column: the log is the trail of who registered it.
+        logger.info('supplier.created', extra={'supplier_id': supplier.pk, 'user_id': self.request.user.pk})
 
 
 @extend_schema_view(

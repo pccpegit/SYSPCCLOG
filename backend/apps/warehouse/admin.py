@@ -458,6 +458,29 @@ class InventoryMovementAdmin(admin.ModelAdmin):
                 fields.append('project')   # for a site movement the project IS the warehouse
         return fields
 
+    # SYSPCC-054: the adjustment of a write-off is the audit trail of what Logistics approved.
+    WRITE_OFF_NOTICE = (
+        'Este movimiento es el ajuste de una baja definitiva de equipo inoperativo, aprobada por '
+        'Logística: es solo de consulta y no se puede editar ni eliminar.'
+    )
+
+    @staticmethod
+    def _is_write_off(obj) -> bool:
+        return obj is not None and obj.out_of_service_write_offs.exists()
+
+    def has_change_permission(self, request, obj=None):
+        return not self._is_write_off(obj) and super().has_change_permission(request, obj)
+
+    def has_delete_permission(self, request, obj=None):
+        return not self._is_write_off(obj) and super().has_delete_permission(request, obj)
+
+    def get_fieldsets(self, request, obj=None):
+        fieldsets = super().get_fieldsets(request, obj)
+        if self._is_write_off(obj):
+            (name, options), *rest = fieldsets
+            return [(name, {**options, 'description': self.WRITE_OFF_NOTICE}), *rest]
+        return fieldsets
+
     def save_model(self, request, obj, form, change):
         if obj.warehouse_obj_id is None:
             obj.warehouse_obj = resolve_legacy_warehouse(obj.warehouse, obj.project_id)

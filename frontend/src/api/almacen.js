@@ -308,3 +308,25 @@ export const getToolLoanWorkers = (params, warehouseId) =>
 /** GET /warehouse/tool-loans/summary/ — `{ open, overdue, lent_today, returned_today, out_of_service_open }`. */
 export const getToolLoanSummary = (warehouseId) =>
   get('/warehouse/tool-loans/summary/', undefined, warehouseId);
+
+// ── SYSPCC-054: unserviceable tools and equipment ────────────────────────────
+
+/**
+ * GET /warehouse/out-of-service/ — paginated. Params: `status` (open|resolved|all), `reason`,
+ * `resolution`, `inventory`, `search`, `page`, `page_size`. Without warehouse: everything visible.
+ */
+export const getOutOfService = (params, warehouseId) =>
+  client.get('/warehouse/out-of-service/', { params: scoped(params, warehouseId) });
+
+/** GET /warehouse/out-of-service/{id}/. */
+export const getOutOfServiceRecord = (id) => client.get(`/warehouse/out-of-service/${id}/`);
+
+/** POST /warehouse/out-of-service/ — `{ inventory_id, quantity, reason, note, reported_on? }`. */
+export const createOutOfService = (data, warehouseId) =>
+  client.post('/warehouse/out-of-service/', scoped(data, warehouseId));
+
+/** POST /warehouse/out-of-service/{id}/repair/ — `{ quantity?, note }` -> `{ resolved, remaining }`. */
+export const repairOutOfService = (id, data) => client.post(`/warehouse/out-of-service/${id}/repair/`, data);
+
+/** POST /warehouse/out-of-service/{id}/write-off/ — `{ quantity?, note }` -> `{ resolved, remaining }`. */
+export const writeOffOutOfService = (id, data) => client.post(`/warehouse/out-of-service/${id}/write-off/`, data);

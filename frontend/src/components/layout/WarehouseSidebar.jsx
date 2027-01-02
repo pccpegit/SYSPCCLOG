@@ -16,6 +16,7 @@ import {
   Building2,
   Truck,
   Wrench,
+  PackageX,
 } from 'lucide-react';
 import { useAuth } from '../../context/useAuth';
 import { useActiveWarehouse, useSiteConsult } from '../../context/useActiveWarehouse';
@@ -93,6 +94,12 @@ const NAV_ITEMS = [
     label: 'Movimientos',
     to: '/almacen/movimientos',
     icon: ArrowLeftRight,
+    end: false,
+  },
+  {
+    label: 'Inoperativos',
+    to: '/almacen/inoperativos',
+    icon: PackageX,
     end: false,
   },
   { section: 'Administración' },

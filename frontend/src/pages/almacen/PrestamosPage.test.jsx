@@ -183,6 +183,7 @@ describe('return', () => {
     await user.type(dialog.getByLabelText(/^Nota/), 'Cable roto');
     await user.click(dialog.getByRole('button', { name: 'Registrar devolución' }));
     await screen.findByText(/Quedó inoperativo/);
+    expect(screen.getByRole('link', { name: 'Ver inoperativos' })).toHaveAttribute('href', '/almacen/inoperativos');
     expect(api.returnToolLoans).toHaveBeenCalledWith({
       returned_on: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
       items: [{ loan_id: 88, quantity: 1, condition: 'DAMAGED', note: 'Cable roto' }],

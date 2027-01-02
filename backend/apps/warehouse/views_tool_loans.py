@@ -42,6 +42,14 @@ _SEARCH_MAX_LENGTH = 100
 _WRITES = ('create', 'return_loans', 'cancel')
 
 
+def insufficient_stock_response(exc):
+    """``INSUFFICIENT_AVAILABLE_STOCK`` keeps the project envelope and adds ``items``."""
+    return Response({
+        'error': True, 'status_code': exc.status_code, 'detail': str(exc.detail),
+        'code': exc.default_code, 'items': exc.items,
+    }, status=exc.status_code)
+
+
 def _query(*names):
     return [OpenApiParameter(name, str, required=False) for name in names]
 
@@ -166,10 +174,7 @@ class ToolLoanViewSet(RejectNulQueryParamsMixin, viewsets.GenericViewSet):
                 'warehouse.tool_loan.insufficient_stock user_id=%s warehouse_id=%s',
                 request.user.pk, warehouse.pk,
             )
-            return Response({
-                'error': True, 'status_code': exc.status_code, 'detail': str(exc.detail),
-                'code': exc.default_code, 'items': exc.items,
-            }, status=exc.status_code)
+            return insufficient_stock_response(exc)
         return _no_store(Response(
             {'request_key': str(batch.request_key), 'loans': [loan_data(l) for l in batch.loans]},
             status=status.HTTP_201_CREATED if batch.created else status.HTTP_200_OK,
@@ -186,13 +191,12 @@ class ToolLoanViewSet(RejectNulQueryParamsMixin, viewsets.GenericViewSet):
             user=request.user, warehouse=warehouse, items=d['items'],
             returned_on=d.get('returned_on'),
         )
-        loans = {loan.pk: loan for loan in batch.loans}
+        permissions = tool_loans.OutOfServicePermissions(request.user)
         return _no_store(Response({
             'returns': [return_data(event) for event in batch.returns],
             'loans': [loan_data(loan) for loan in batch.loans],
             'out_of_service': [
-                out_of_service_data(record, loans[record.source_return.loan_id])
-                for record in batch.out_of_service
+                out_of_service_data(record, permissions) for record in batch.out_of_service
             ],
         }))
 

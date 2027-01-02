@@ -84,6 +84,23 @@ class LoanCancelSerializer(serializers.Serializer):
     reason = _text(NOTE_LENGTH)
 
 
+class OutOfServiceCreateSerializer(serializers.Serializer):
+    warehouse = WarehouseRefField()
+    inventory_id = _id_field()
+    quantity = _quantity_field()
+    # Free text here: the service validates the reason and demands the note, each with its error.
+    reason = serializers.CharField(required=False, allow_blank=True, allow_null=True, default='')
+    note = _text(NOTE_LENGTH)
+    reported_on = serializers.DateField(required=False, allow_null=True)
+
+
+class OutOfServiceResolveSerializer(serializers.Serializer):
+    quantity = serializers.DecimalField(
+        max_digits=12, decimal_places=3, required=False, allow_null=True, default=None,
+    )
+    note = _text(NOTE_LENGTH)
+
+
 # ---------------------------------------------------------------------------
 # Output
 # ---------------------------------------------------------------------------
@@ -163,18 +180,38 @@ def loan_detail_data(loan) -> dict:
     return {**loan_data(loan), 'returns': [return_data(event) for event in loan.returns.all()]}
 
 
-def out_of_service_data(record, loan) -> dict:
-    """``loan``: the one whose return created the record."""
+def out_of_service_data(record, permissions: tool_loans.OutOfServicePermissions) -> dict:
+    """
+    ``record`` hydrated by the service (no query per record). ``permissions``: one per request,
+    of who is asking.
+    """
+    loan = tool_loans.record_loan(record)
+    adjustment = record.adjustment
     return {
         'id': record.pk,
-        'loan_id': loan.pk,
-        'warehouse': warehouse_ref(loan.warehouse),
-        'inventory': inventory_ref(loan.inventory),
+        'loan_id': loan.pk if loan else None,
+        'warehouse': warehouse_ref(record.warehouse),
+        'inventory': inventory_ref(record.inventory),
         'quantity': _quantity(record.quantity),
         'reason': record.reason,
         'reason_display': record.get_reason_display(),
         'note': record.note,
         'reported_on': _date(record.reported_on),
+        'reported_by': _user_ref(record.reported_by),
+        'source': tool_loans.record_source(record),
+        'worker': {'name': loan.worker_name, 'position': loan.worker_position} if loan else None,
+        'status': tool_loans.record_status(record),
+        'resolution': record.resolution,
+        'resolution_display': tool_loans.resolution_label(record),
+        'resolved_on': _date(record.resolved_on),
+        'resolved_by': _user_ref(record.resolved_by) if record.resolved_by else None,
+        'resolution_note': record.resolution_note,
+        'adjustment': (
+            {'id': adjustment.pk, 'movement_number': adjustment.movement_number}
+            if adjustment else None
+        ),
+        'can_repair': permissions.can_repair(record),
+        'can_write_off': permissions.can_write_off(record),
     }
 
 

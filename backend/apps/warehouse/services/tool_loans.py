@@ -2,17 +2,24 @@
 Loans of tools and equipment (SYSPCC-052): the ONLY place that changes loans, returns and
 unserviceable records.
 
-A loan is custody, not consumption: nothing here creates a movement, a voucher or a guide, and
-``InventoryStock.quantity`` never changes. Lending raises ``loaned_quantity``; returning lowers
-it and, for damaged or lost units, raises ``unserviceable_quantity``.
+A loan is custody, not consumption: lending, returning, marking and repairing create no movement,
+voucher nor guide, and leave ``InventoryStock.quantity`` alone. Lending raises ``loaned_quantity``;
+returning lowers it and, for damaged or lost units, raises ``unserviceable_quantity``. Units on the
+shelf can also be marked unserviceable, and repairing them makes them available again.
+
+The ONLY change of existences is the definitive write-off of unserviceable units (SYSPCC-054),
+recorded as a normal negative adjustment (``movements.register_adjustment``).
 
 Who: only the keeper of the warehouse lends, returns and cancels (Logistics reads every
-warehouse but does not hand material to people). No superuser bypass.
+warehouse but does not hand material to people). Whoever operates the warehouse marks and repairs.
+Only the Logistics chief or supervisor writes off, never the one who reported it. No superuser
+bypass.
 
 Global lock order::
 
     request_key (only when lending) -> Warehouse (shared, not the Central)
-        -> InventoryStock (by inventory id) -> ToolLoan (by id)
+        -> InventoryStock (by inventory id) -> ToolLoan / ToolOutOfService (by id)
+        -> adjustment numbering (write-off only)
 
 How much can move: lending follows the unit of the item (whole units where it says so) and an item
 with serial is lent as exactly 1. Returning follows :func:`_ensure_returnable`.
@@ -27,6 +34,8 @@ import uuid
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 
+from django.contrib.admin.models import CHANGE, LogEntry
+from django.contrib.contenttypes.models import ContentType
 from django.db import IntegrityError, connection, transaction
 from django.db.models import CharField, Count, Exists, Max, Min, OuterRef, Prefetch, Q, Value
 from django.db.models.functions import Cast, Concat, LPad, Substr
@@ -36,6 +45,8 @@ from rest_framework.exceptions import APIException
 
 from apps.core.enums import (
     OutOfServiceReasonChoices,
+    OutOfServiceResolutionChoices,
+    RoleChoices,
     ToolLoanKindChoices,
     ToolReturnConditionChoices,
     WarehouseKindChoices,
@@ -45,6 +56,7 @@ from apps.warehouse.models import Inventory, ToolLoan, ToolOutOfService, ToolRet
 from apps.warehouse.models.inventory import MAX_STOCK_QUANTITY
 from apps.warehouse.services import access, movements
 from apps.warehouse.services.availability import held_suffix
+from apps.warehouse.services.dates import MIN_OPERATIONAL_DATE
 from apps.warehouse.services.epp import requires_integer_quantity
 from apps.warehouse.services.personal_matching import document_q, normalize_name
 from apps.warehouse.services.scope import lock_stock_rows, lock_warehouse_shared
@@ -61,6 +73,19 @@ _NOTE_LENGTH = ToolLoan._meta.get_field('note').max_length
 _NAME_LENGTH = ToolLoan._meta.get_field('worker_name').max_length
 _POSITION_LENGTH = ToolLoan._meta.get_field('worker_position').max_length
 _KEY_LENGTH = ToolLoan._meta.get_field('worker_key').max_length
+_RECORD_NOTE_LENGTH = ToolOutOfService._meta.get_field('note').max_length
+_RESOLUTION_NOTE_LENGTH = ToolOutOfService._meta.get_field('resolution_note').max_length
+# Two write-offs at once may compute the same adjustment number (see ``register_adjustment``).
+_NUMBERING_ATTEMPTS = 5
+
+WRITE_OFF_ROLES = frozenset({RoleChoices.LOGISTICS_CHIEF, RoleChoices.LOGISTICS_SUPERVISOR})
+
+RECORD_OPEN = 'open'
+RECORD_RESOLVED = 'resolved'      # filter only: repaired or written off
+RECORD_ALL = 'all'
+RECORD_FILTERS = (RECORD_OPEN, RECORD_RESOLVED, RECORD_ALL)
+SOURCE_RETURN = 'RETURN'
+SOURCE_SHELF = 'SHELF'
 
 STATUS_OPEN = 'open'
 STATUS_CLOSED = 'closed'          # everything came back; a cancelled loan is not "closed"
@@ -220,6 +245,78 @@ class LoanStockMismatch(_Conflict):
     default_code = 'LOAN_STOCK_MISMATCH'
 
 
+class OutOfServiceNotFound(_NotFound):
+    default_detail = 'No se encontró el registro de inoperativo. Actualice la pantalla.'
+    default_code = 'OUT_OF_SERVICE_NOT_FOUND'
+
+
+class OutOfServiceResolved(_Conflict):
+    default_detail = 'Este registro ya está cerrado. Actualice la pantalla.'
+    default_code = 'OUT_OF_SERVICE_RESOLVED'
+
+
+class OutOfServiceNoteRequired(_BadRequest):
+    default_detail = 'La nota es obligatoria.'
+    default_code = 'OUT_OF_SERVICE_NOTE_REQUIRED'
+
+
+class QuantityExceedsRecord(_BadRequest):
+    default_code = 'QUANTITY_EXCEEDS_RECORD'
+
+
+class DuplicateOutOfService(_Conflict):
+    default_detail = (
+        'Este equipo ya se marcó como inoperativo hace unos segundos. Revise «Pendientes». Si '
+        'son otras unidades iguales, espere unos segundos y vuelva a registrarlas.'
+    )
+    default_code = 'DUPLICATE_OUT_OF_SERVICE'
+
+
+class DuplicateResolution(_Conflict):
+    default_detail = (
+        'Esta operación ya se registró hace unos segundos. Revise el registro. Si quiere resolver '
+        'otra parte igual, espere unos segundos y vuelva a intentarlo.'
+    )
+    default_code = 'DUPLICATE_RESOLUTION'
+
+
+class WriteOffForbidden(APIException):
+    status_code = status.HTTP_403_FORBIDDEN
+    default_detail = 'Solo el Jefe o el Supervisor Logístico pueden dar de baja.'
+    default_code = 'WRITE_OFF_FORBIDDEN'
+
+
+class WriteOffRequiresOtherPerson(APIException):
+    status_code = status.HTTP_403_FORBIDDEN
+    default_detail = (
+        'No puede dar de baja lo que usted mismo reportó. Pida a otro Jefe o Supervisor Logístico '
+        'que lo haga.'
+    )
+    default_code = 'WRITE_OFF_REQUIRES_OTHER_PERSON'
+
+
+class OutOfServiceStockMismatch(_Conflict):
+    default_detail = (
+        'Las existencias del ítem no coinciden con lo inoperativo. No se registró nada; avise a '
+        'Sistemas.'
+    )
+    default_code = 'OUT_OF_SERVICE_STOCK_MISMATCH'
+
+
+class WriteOffBusy(_Conflict):
+    default_detail = (
+        'No se registró la baja porque en ese momento se estaba guardando otro ajuste de '
+        'inventario. Vuelva a intentarlo en unos segundos.'
+    )
+    default_code = 'WRITE_OFF_BUSY'
+
+
+@dataclass
+class Resolution:
+    resolved: ToolOutOfService
+    remaining: ToolOutOfService | None      # what is still pending, ``None`` if nothing
+
+
 @dataclass
 class LoanBatch:
     request_key: uuid.UUID
@@ -270,6 +367,14 @@ def _text(value, *, field_name: str, length: int) -> str:
     if len(text) > length:
         raise InvalidValue({field_name: f'Este texto admite como máximo {length} caracteres.'})
     return text
+
+
+def _ensure_operational(value: datetime.date, field_name: str) -> None:
+    """Same lower bound as every operational date of the module (the views only check the future)."""
+    if value < MIN_OPERATIONAL_DATE:
+        raise InvalidValue(
+            {field_name: f'La fecha no puede ser anterior al {MIN_OPERATIONAL_DATE:%d/%m/%Y}.'}
+        )
 
 
 def _quantity(value) -> Decimal:
@@ -383,8 +488,11 @@ def _dates(kind: str, loan_date, due_date) -> tuple:
     loan_date = loan_date or now
     if loan_date > now:
         raise InvalidValue({'loan_date': 'La fecha de préstamo no puede ser futura.'})
+    _ensure_operational(loan_date, 'loan_date')
     if due_date is None and kind == ToolLoanKindChoices.DAILY:
         due_date = loan_date
+    if due_date is not None:
+        _ensure_operational(due_date, 'due_date')
     if due_date is not None and due_date < loan_date:
         raise InvalidValue(
             {'due_date': 'La devolución prevista no puede ser anterior al préstamo.'}
@@ -594,6 +702,7 @@ def return_loans(
     returned_on = returned_on or now
     if returned_on > now:
         raise InvalidValue({'returned_on': 'La fecha de devolución no puede ser futura.'})
+    _ensure_operational(returned_on, 'returned_on')
 
     ids = sorted({line['loan_id'] for line in lines})
     of_warehouse = ToolLoan.objects.filter(pk__in=ids, warehouse=warehouse)
@@ -674,6 +783,7 @@ def return_loans(
         row.save(update_fields=['loaned_quantity', 'unserviceable_quantity', 'last_updated'])
 
     result.loans = _hydrate(ids)
+    result.out_of_service = _hydrate_records([record.pk for record in result.out_of_service])
     logger.info(
         'warehouse.tool_loan.returned warehouse_id=%s loan_ids=%s events=%s out_of_service=%s '
         'user_id=%s',
@@ -732,6 +842,371 @@ def cancel_loan(*, user, loan_id: int, reason: str) -> ToolLoan:
         warehouse.pk, loan.pk, user.pk,
     )
     return _hydrate([loan.pk])[0]
+
+
+# ---------------------------------------------------------------------------
+# Unserviceable: mark, repair, write off
+# ---------------------------------------------------------------------------
+
+def _record_rows():
+    return ToolOutOfService.objects.select_related(
+        'warehouse', 'warehouse__project', 'inventory', 'reported_by', 'resolved_by',
+        'source_return', 'source_return__loan', 'adjustment',
+    )
+
+
+def _hydrate_records(ids: list) -> list:
+    found = _record_rows().in_bulk(ids) if ids else {}
+    return [found[pk] for pk in ids]
+
+
+def _record_quantity(value) -> Decimal:
+    try:
+        return _quantity(value)
+    except LoanEmpty:
+        raise InvalidValue({'quantity': 'Indique una cantidad mayor que cero.'}) from None
+
+
+def _required_note(value, length: int) -> str:
+    note = _text(value, field_name='note', length=length)
+    if not note:
+        raise OutOfServiceNoteRequired()
+    return note
+
+
+@transaction.atomic
+def mark_out_of_service(
+    *, user, warehouse: Warehouse, inventory_id: int, quantity, reason: str, note: str,
+    reported_on: datetime.date | None = None,
+) -> ToolOutOfService:
+    """Set aside units that are on the shelf. ``warehouse`` comes resolved."""
+    access.ensure_can_operate(user, warehouse)
+    if reason not in OutOfServiceReasonChoices.values:
+        raise InvalidValue({'reason': 'Motivo no válido.'})
+    quantity = _record_quantity(quantity)
+    note = _required_note(note, _RECORD_NOTE_LENGTH)
+    now = today()
+    reported_on = reported_on or now
+    if reported_on > now:
+        raise InvalidValue({'reported_on': 'La fecha del reporte no puede ser futura.'})
+    _ensure_operational(reported_on, 'reported_on')
+
+    _lock_warehouse(warehouse)
+    inventory = Inventory.objects.filter(pk=inventory_id).first()
+    if inventory is None:
+        raise ItemNotFound()
+    if inventory.serial_number and quantity != _ONE:
+        raise SerializedItemSingleUnit(
+            f'{inventory.product_code} tiene número de serie (es un solo equipo): marque '
+            'exactamente 1.'
+        )
+    if requires_integer_quantity(inventory.unit) and quantity != quantity.to_integral_value():
+        raise IntegerQuantityRequired(
+            f'{inventory.product_code} se cuenta por unidades enteras. Indique un número entero.'
+        )
+    stock = lock_stock_rows(warehouse, [inventory.pk]).get(inventory.pk)
+
+    # Before the available check: a double click on "mark everything" should not read as
+    # "not enough stock". Only pending records: the resolved half of a split is not a new mark.
+    if ToolOutOfService.objects.filter(
+        warehouse=warehouse, inventory=inventory, quantity=quantity, reason=reason,
+        note=note, reported_on=reported_on, reported_by=user, source_return__isnull=True,
+        resolution='',
+        created_at__gte=timezone.now() - movements.DUPLICATE_EXIT_WINDOW,
+    ).exists():
+        raise DuplicateOutOfService()
+    if stock is None or stock.available_quantity < quantity:
+        raise InsufficientAvailableStock([(inventory, stock, quantity)])
+
+    record = ToolOutOfService.objects.create(
+        warehouse=warehouse, inventory=inventory, quantity=quantity, reason=reason, note=note,
+        reported_on=reported_on, reported_by=user,
+    )
+    stock.unserviceable_quantity += quantity
+    stock.save(update_fields=['unserviceable_quantity', 'last_updated'])
+
+    logger.info(
+        'warehouse.out_of_service.marked warehouse_id=%s record_id=%s inventory_id=%s user_id=%s',
+        warehouse.pk, record.pk, inventory.pk, user.pk,
+    )
+    return _hydrate_records([record.pk])[0]
+
+
+class OutOfServicePermissions:
+    """
+    What ``user`` may do with each record: the SAME test the operations apply (who and state; the
+    quantity and the note are inputs). Build one per request, then ask per record without queries.
+    """
+
+    def __init__(self, user):
+        self.user_id = getattr(user, 'pk', None)
+        self.operable = set(access.operable_warehouses(user).values_list('pk', flat=True))
+        self.writes_off = bool(self.operable) and user.user_roles.filter(
+            role__in=WRITE_OFF_ROLES,
+        ).exists()
+
+    def can_repair(self, record) -> bool:
+        return not record.resolution and record.warehouse_id in self.operable
+
+    def can_write_off(self, record) -> bool:
+        return (
+            self.can_repair(record) and self.writes_off and record.reported_by_id != self.user_id
+        )
+
+
+def _find_record(user, record_id) -> ToolOutOfService:
+    """The record within the user's scope, without lock."""
+    record = visible_out_of_service(user).filter(pk=record_id).first()
+    if record is None:
+        raise OutOfServiceNotFound()
+    return record
+
+
+def _ensure_may_write_off(user, record) -> None:
+    if not user.user_roles.filter(role__in=WRITE_OFF_ROLES).exists():
+        logger.warning(
+            'warehouse.out_of_service.denied user_id=%s record_id=%s reason=role',
+            user.pk, record.pk,
+        )
+        raise WriteOffForbidden()
+    access.ensure_can_operate(user, record.warehouse)
+    if record.reported_by_id == user.pk:
+        logger.warning(
+            'warehouse.out_of_service.denied user_id=%s record_id=%s reason=own_report',
+            user.pk, record.pk,
+        )
+        raise WriteOffRequiresOtherPerson()
+
+
+def _history_entry(record, *, quantity: Decimal, resolution: str, note: str) -> str:
+    """One partial resolution, as it reads in the history of the record (and as it is compared)."""
+    label = resolution_label(ToolOutOfService(reason=record.reason, resolution=resolution))
+    return f'Resolución parcial «{label}», cantidad {quantity:.3f}. Nota: {note}'
+
+
+def _record_history(user, record):
+    return LogEntry.objects.filter(
+        content_type=ContentType.objects.get_for_model(ToolOutOfService),
+        object_id=str(record.pk), user_id=user.pk,
+    )
+
+
+def _remember_partial(user, record, **operation) -> None:
+    """
+    The half that a split resolves is a new row with nothing pointing back, so the operation is
+    written on the record it was made on (which keeps its id), in Django's history of the object
+    (``LogEntry``): same transaction, seen by every process, and no migration. Not the cache: an
+    entry written before the commit would survive a rollback (the numbering retry of a write-off
+    would trip on itself), one written after it lets a waiting double click through. The message,
+    note included, shows in the history of the record in the admin panel.
+    """
+    LogEntry.objects.create(
+        user_id=user.pk, content_type=ContentType.objects.get_for_model(ToolOutOfService),
+        object_id=str(record.pk), object_repr=f'Inoperativo {record.pk}', action_flag=CHANGE,
+        change_message=_history_entry(record, **operation), action_time=timezone.now(),
+    )
+
+
+def _recently_resolved(user, record, **operation) -> bool:
+    """This very operation on THIS record, by this user, less than 15 s ago."""
+    return _record_history(user, record).filter(
+        change_message=_history_entry(record, **operation),
+        action_time__gte=timezone.now() - movements.DUPLICATE_EXIT_WINDOW,
+    ).exists()
+
+
+def _lock_for_resolution(user, found, *, resolution: str, quantity, note: str) -> tuple:
+    """
+    Locks Warehouse -> InventoryStock -> record, revalidates and returns
+    ``(record, stock, quantity to resolve)``.
+    """
+    warehouse = found.warehouse
+    _lock_warehouse(warehouse)
+    stock = lock_stock_rows(warehouse, [found.inventory_id]).get(found.inventory_id)
+    record = (
+        ToolOutOfService.objects.select_for_update()
+        .filter(pk=found.pk, warehouse=warehouse).first()
+    )
+    if record is None:              # re-pointed to another warehouse while waiting
+        raise OutOfServiceNotFound()
+    # A repeated partial resolution would silently take a second part.
+    if quantity is not None and _recently_resolved(
+        user, record, resolution=resolution, quantity=quantity, note=note,
+    ):
+        raise DuplicateResolution()
+    if record.resolution:
+        raise OutOfServiceResolved(
+            f'Este registro ya figura como «{resolution_label(record)}». Actualice la pantalla.'
+        )
+    inventory = found.inventory
+    if quantity is None:
+        quantity = record.quantity
+    if quantity > record.quantity:
+        pending = movements.format_quantity(record.quantity)
+        raise QuantityExceedsRecord(
+            f'La cantidad de {inventory.product_code} supera lo pendiente en este registro '
+            f'({pending}). Indique {pending} o menos.'
+        )
+    # Same rule as a return: everything is always allowed, a part only if the item splits today.
+    if quantity != record.quantity:
+        if inventory.serial_number:
+            raise SerializedItemSingleUnit(
+                f'{inventory.product_code} tiene número de serie (es un solo equipo): resuelva el '
+                'registro completo.'
+            )
+        if requires_integer_quantity(inventory.unit) and quantity != quantity.to_integral_value():
+            raise IntegerQuantityRequired(
+                f'{inventory.product_code} se cuenta por unidades enteras. Solo se admite una '
+                'fracción al resolver el registro completo '
+                f'({movements.format_quantity(record.quantity)}).'
+            )
+    if stock is None or stock.unserviceable_quantity < quantity:
+        logger.error(
+            'warehouse.out_of_service.stock_mismatch warehouse_id=%s inventory_id=%s record_id=%s',
+            warehouse.pk, record.inventory_id, record.pk,
+        )
+        raise OutOfServiceStockMismatch()
+    return record, stock, quantity
+
+
+def _close(record, quantity: Decimal, *, user, resolution: str, note: str) -> tuple:
+    """
+    ``(resolved id, remaining id or None)``. In a partial resolution the ORIGINAL record stays
+    pending with what is left, and the resolved part is a new record with the same data of origin:
+    whoever has that row on screen still finds it pending, with less.
+    """
+    outcome = {
+        'resolution': resolution, 'resolved_on': today(), 'resolved_by': user,
+        'resolution_note': note,
+    }
+    if quantity == record.quantity:
+        for name, value in outcome.items():
+            setattr(record, name, value)
+        record.save(update_fields=list(outcome))
+        return record.pk, None
+    _remember_partial(user, record, quantity=quantity, resolution=resolution, note=note)
+    part = ToolOutOfService.objects.create(
+        warehouse_id=record.warehouse_id, inventory_id=record.inventory_id, quantity=quantity,
+        reason=record.reason, note=record.note, reported_on=record.reported_on,
+        reported_by_id=record.reported_by_id, source_return_id=record.source_return_id, **outcome,
+    )
+    record.quantity -= quantity
+    record.save(update_fields=['quantity'])
+    return part.pk, record.pk
+
+
+def _resolution(resolved_id: int, remaining_id: int | None) -> Resolution:
+    records = _hydrate_records([pk for pk in (resolved_id, remaining_id) if pk is not None])
+    return Resolution(resolved=records[0], remaining=records[1] if remaining_id else None)
+
+
+@transaction.atomic
+def repair_out_of_service(*, user, record_id: int, note: str, quantity=None) -> Resolution:
+    """The units (all by default) are usable again."""
+    found = _find_record(user, record_id)
+    access.ensure_can_operate(user, found.warehouse)
+    note = _required_note(note, _RESOLUTION_NOTE_LENGTH)
+    quantity = None if quantity is None else _record_quantity(quantity)
+    resolution = OutOfServiceResolutionChoices.REPAIRED
+    record, stock, quantity = _lock_for_resolution(
+        user, found, resolution=resolution, quantity=quantity, note=note,
+    )
+    stock.unserviceable_quantity -= quantity
+    stock.save(update_fields=['unserviceable_quantity', 'last_updated'])
+    resolved_id, remaining_id = _close(
+        record, quantity, user=user, resolution=resolution, note=note,
+    )
+    logger.info(
+        'warehouse.out_of_service.repaired warehouse_id=%s record_id=%s resolved_id=%s '
+        'remaining_id=%s reason=%s user_id=%s',
+        record.warehouse_id, record.pk, resolved_id, remaining_id, record.reason, user.pk,
+    )
+    return _resolution(resolved_id, remaining_id)
+
+
+def write_off_out_of_service(*, user, record_id: int, note: str, quantity=None) -> Resolution:
+    """
+    The units (all by default) stop belonging to the warehouse: a negative adjustment, visible in
+    the kardex. The only operation of this module that changes the existences.
+    """
+    for _attempt in range(_NUMBERING_ATTEMPTS):
+        try:
+            return _write_off(user=user, record_id=record_id, note=note, quantity=quantity)
+        except IntegrityError as error:
+            if 'movement_number' not in str(error):
+                raise
+            logger.warning(
+                'warehouse.out_of_service.numbering_collision record_id=%s user_id=%s',
+                record_id, user.pk,
+            )
+    raise WriteOffBusy()
+
+
+@transaction.atomic
+def _write_off(*, user, record_id, note, quantity) -> Resolution:
+    found = _find_record(user, record_id)
+    _ensure_may_write_off(user, found)
+    note = _required_note(note, _RESOLUTION_NOTE_LENGTH)
+    quantity = None if quantity is None else _record_quantity(quantity)
+    resolution = OutOfServiceResolutionChoices.WRITTEN_OFF
+    record, stock, quantity = _lock_for_resolution(
+        user, found, resolution=resolution, quantity=quantity, note=note,
+    )
+    # This order: once they stop being unserviceable the units are available, which is what the
+    # adjustment asks for, and "held <= quantity" holds at every step.
+    stock.unserviceable_quantity -= quantity
+    stock.save(update_fields=['unserviceable_quantity', 'last_updated'])
+    # Closed first: in a partial write-off the record that ends up written off is a new one, and
+    # the note of the kardex must name it.
+    resolved_id, remaining_id = _close(record, quantity, user=user, resolution=resolution, note=note)
+    subject = f'inoperativo {resolved_id}'
+    if resolved_id != record.pk:
+        subject += f', parte del registro {record.pk}'
+    warehouse = found.warehouse
+    movement = movements.register_adjustment(
+        found.inventory, -quantity, warehouse, warehouse.project_id,
+        f'Baja definitiva de {subject} (motivo: {record.get_reason_display()}): {note}',
+        user,
+    )
+    ToolOutOfService.objects.filter(pk=resolved_id).update(adjustment=movement)
+    logger.info(
+        'warehouse.out_of_service.written_off warehouse_id=%s record_id=%s resolved_id=%s '
+        'remaining_id=%s movement_id=%s user_id=%s',
+        record.warehouse_id, record.pk, resolved_id, remaining_id, movement.pk, user.pk,
+    )
+    return _resolution(resolved_id, remaining_id)
+
+
+def resolution_label(record) -> str:
+    """
+    How the resolution reads to the user (``''`` while pending). Closing a LOST record as
+    ``REPAIRED`` means the equipment turned up: «Recuperado».
+    """
+    if not record.resolution:
+        return ''
+    if (
+        record.reason == OutOfServiceReasonChoices.LOST
+        and record.resolution == OutOfServiceResolutionChoices.REPAIRED
+    ):
+        return 'Recuperado'
+    return str(record.get_resolution_display())
+
+
+def record_status(record) -> str:
+    """``open`` / ``repaired`` / ``written_off``."""
+    return record.resolution.lower() or RECORD_OPEN
+
+
+def record_source(record) -> str:
+    return SOURCE_RETURN if record.source_return_id else SOURCE_SHELF
+
+
+def record_loan(record) -> ToolLoan | None:
+    """
+    The loan whose return created the record (its ``worker_name`` / ``worker_position`` say who had
+    it), ``None`` if it was marked from the shelf. No query on the querysets of this module.
+    """
+    return record.source_return.loan if record.source_return_id else None
 
 
 # ---------------------------------------------------------------------------
@@ -927,6 +1402,58 @@ def worker_rows(page) -> list:
             'oldest_loan_date': row['oldest_loan_date'],
         })
     return rows
+
+
+def visible_out_of_service(user, warehouse: Warehouse | None = None):
+    """Unserviceable records the user may read (of ``warehouse`` if given), newest first."""
+    return _in_scope(_record_rows(), user, warehouse).order_by('-reported_on', '-pk')
+
+
+def get_out_of_service(user, record_id) -> ToolOutOfService:
+    """One record; :class:`OutOfServiceNotFound` if it does not exist or is out of scope."""
+    return _find_record(user, record_id)
+
+
+def filter_out_of_service(queryset, params):
+    """
+    Filters of the list (all optional, combined with AND):
+
+    - ``status``: open (default) / resolved / all.
+    - ``reason``, ``resolution``, ``inventory``. With ``resolution`` send ``status`` resolved or
+      all: the default only lists pending ones.
+    - ``search``: product code, description, serial number or note of the report.
+
+    ``status=resolved`` lists the latest resolutions first (by date, then the newest record);
+    otherwise the order of the queryset stays.
+    """
+    state = params.get('status') or RECORD_OPEN
+    if state not in RECORD_FILTERS:
+        raise InvalidValue({'status': 'Estado no válido.'})
+    if state == RECORD_OPEN:
+        queryset = queryset.filter(resolution='')
+    elif state == RECORD_RESOLVED:
+        queryset = queryset.exclude(resolution='').order_by('-resolved_on', '-pk')
+    if params.get('reason'):
+        if params.get('reason') not in OutOfServiceReasonChoices.values:
+            raise InvalidValue({'reason': 'Motivo no válido.'})
+        queryset = queryset.filter(reason=params.get('reason'))
+    if params.get('resolution'):
+        if params.get('resolution') not in OutOfServiceResolutionChoices.values:
+            raise InvalidValue({'resolution': 'Resolución no válida.'})
+        queryset = queryset.filter(resolution=params.get('resolution'))
+    if params.get('inventory'):
+        queryset = queryset.filter(inventory_id=_number(params.get('inventory'), 'inventory'))
+    search = (params.get('search') or '').strip()
+    if '\x00' in search:
+        return queryset.none()
+    if search:
+        queryset = queryset.filter(
+            Q(inventory__product_code__icontains=search)
+            | Q(inventory__description__icontains=search)
+            | Q(inventory__serial_number__icontains=search)
+            | Q(note__icontains=search)
+        )
+    return queryset
 
 
 def summary(user, warehouse: Warehouse | None = None, *, on: datetime.date | None = None) -> dict:

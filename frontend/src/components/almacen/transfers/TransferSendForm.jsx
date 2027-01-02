@@ -15,7 +15,7 @@ import ItemCombobox from '../ItemCombobox';
 import { Banner, Card, ErrorBlock, Field, FocusHeading, LoadingBlock } from '../ui';
 import { TOUCH_TEXT, btnPrimary, btnSecondary, inputCls } from '../uiStyles';
 import {
-  compact, formatQty, localISODate, nextLineId, scopeStock, stockShortageMessage, validateMovementDate,
+  compact, formatQty, localISODate, nextLineId, availableStock, stockShortageMessage, validateMovementDate,
   validateQuantity,
 } from '../../../utils/almacen';
 import {
@@ -117,7 +117,7 @@ export default function TransferSendForm() {
     const item = itemById(line.inventory);
     const quantity = Number(line.quantity);
     if (!item || !(quantity > 0)) return '';
-    const available = scopeStock(item);
+    const available = availableStock(item);
     return quantity > available ? stockShortageMessage(item.product_code, available, quantity) : '';
   };
 
@@ -281,7 +281,7 @@ export default function TransferSendForm() {
                     label="Cantidad"
                     required
                     error={qtyError}
-                    hint={item ? `Disponible: ${formatQty(scopeStock(item))} ${item.unit ?? ''}` : undefined}
+                    hint={item ? `Disponible: ${formatQty(availableStock(item))} ${item.unit ?? ''}` : undefined}
                   >
                     <NumberInput value={line.quantity} onChange={(value) => updateLine(line.id, 'quantity', value)} className={`${inputCls(!!qtyError)} ${TOUCH_TEXT}`} placeholder="0" />
                   </Field>

@@ -107,6 +107,8 @@ export const PROBLEM_CODE_LABELS = {
   ITEM_DESCONOCIDO: 'Ítem que no existe',
   STOCK_NEGATIVO: 'El stock quedaría negativo',
   STOCK_EXCEDIDO: 'El stock superaría el máximo permitido',
+  SERIE_MAS_DE_UNA_UNIDAD: 'Equipo con serie con más de una unidad',
+  SERIE_SALIDA_FRACCIONADA: 'Salida en fracciones de un equipo con serie',
   CODIGO_DUPLICADO_DISTINTO: 'Código repetido con datos distintos',
   ALMACEN_NO_CENTRAL: 'Fila de un almacén que no es el Central',
   CANTIDAD_VACIA: 'Cantidad vacía',

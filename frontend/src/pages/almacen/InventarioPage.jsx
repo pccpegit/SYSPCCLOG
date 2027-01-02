@@ -67,6 +67,9 @@ export default function InventarioPage() {
   // SYSPCC-046: en los demás almacenes la ubicación es texto libre, propio de cada uno.
   const siteStore = !showLocation && active ? active : null;
   const canEditSite = Boolean(siteStore?.can_operate && siteStore.is_active);
+  const searchFields = siteStore
+    ? 'código, descripción, serie, ubicación, OC o packing list'
+    : 'código, descripción, serie, OC o packing list';
   // Con las casillas, en tablet la unidad cede su sitio a la ubicación.
   const unitFrom = siteStore ? 'lg:table-cell' : 'md:table-cell';
   const download = useFileDownload();
@@ -302,11 +305,12 @@ export default function InventarioPage() {
                   type="search"
                   value={search}
                   onChange={(e) => changeFilter(setSearch)(e.target.value)}
-                  placeholder={siteStore
-                    ? 'Buscar por código, descripción, ubicación, OC o packing list…'
-                    : 'Buscar por código, descripción, OC o packing list…'}
+                  placeholder={`Buscar por ${searchFields}…`}
+                  aria-describedby="inv-search-hint"
                   className={`${inputCls()} pl-10`}
                 />
+                {/* The placeholder gets clipped and vanishes on typing: it cannot be the only cue. */}
+                <span id="inv-search-hint" className="sr-only">Se busca por {searchFields}.</span>
               </div>
             </div>
             <div className="md:col-span-2">

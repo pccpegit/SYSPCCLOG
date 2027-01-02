@@ -34,6 +34,8 @@ describe('api/almacen — lecturas', () => {
     ['lookupPersonal', ['rosa'], 'get', '/warehouse/personal-lookup/', { params: { search: 'rosa' } }],
     ['getPendingRequests', [{ status: 'QUALITY_APPROVED' }], 'get', '/warehouse/pending-requests/list/', { params: { status: 'QUALITY_APPROVED' } }],
     ['getRqPicking', [7], 'get', '/warehouse/pending-requests/7/picking/'],
+    // SYSPCC-051: sin `warehouse`, el catálogo es común.
+    ['findInventoryBySerial', ['SN-1'], 'get', '/warehouse/inventory/', { params: { serial_number: 'SN-1' } }],
   ])('%s', (name, args, method, url, config) => {
     almacen[name](...args);
     expect(client[method]).toHaveBeenCalledTimes(1);

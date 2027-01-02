@@ -2,8 +2,11 @@
 Django admin for warehouse app.
 """
 
+from decimal import Decimal
+
 from django import forms
 from django.contrib import admin
+from django.db import OperationalError, transaction
 from apps.core.enums import WarehouseKindChoices, WarehouseOriginChoices
 from apps.warehouse.models import (
     Warehouse,
@@ -17,6 +20,8 @@ from apps.warehouse.models import (
     WarehouseDispatch,
     WarehouseDispatchItem,
 )
+from apps.warehouse.services import serial_numbers
+from apps.warehouse.services.availability import held_suffix
 from apps.warehouse.services.scope import find_legacy_warehouse, resolve_legacy_warehouse
 
 
@@ -85,6 +90,7 @@ class InventoryStockForm(forms.ModelForm):
 
     def clean(self):
         data = super().clean()
+        self._check_held(data)
         if not data.get('warehouse_type') or self.instance.warehouse_id:
             return data
         _, data['project'], data['department'] = _canonical_key(data)
@@ -98,10 +104,94 @@ class InventoryStockForm(forms.ModelForm):
                 raise forms.ValidationError(f'Ya hay stock de este ítem en {warehouse}.')
         return data
 
+    def _check_held(self, data):
+        """
+        SYSPCC-051: Django skips the ``held <= quantity`` constraint because these columns are
+        not in the form, and the database would answer with a 500.
+        """
+        quantity = data.get('quantity')
+        held = self.instance.loaned_quantity + self.instance.unserviceable_quantity
+        if quantity is not None and quantity < held:
+            self.add_error(
+                'quantity', f'No puede bajar de {held.normalize():f}{held_suffix(self.instance)}.',
+            )
+
     def save(self, commit=True):
         if self.instance.warehouse_id is None:
             self.instance.warehouse = resolve_legacy_warehouse(*_canonical_key(self.cleaned_data))
         return super().save(commit)
+
+
+def _lock_item_and_stock(inventory_id):
+    """
+    The item ``FOR UPDATE`` (the serial rule) before its stock rows are written. An exit holds a
+    stock row and asks for the item at commit, so waiting here for that row would close a cycle:
+    the rows are taken with NOWAIT and the form asks to try again.
+    """
+    item = serial_numbers.lock_item(inventory_id)
+    try:
+        with transaction.atomic():
+            list(
+                InventoryStock.objects.select_for_update(nowait=True)
+                .filter(inventory_id=inventory_id).order_by('pk').values_list('pk', flat=True)
+            )
+    except OperationalError:
+        raise forms.ValidationError(
+            'Hay un movimiento de este ítem en curso. Vuelva a guardar en unos segundos.'
+        )
+    return item
+
+
+def _single_unit_error(code, total):
+    return forms.ValidationError(
+        f'{code} tiene número de serie (es un solo equipo): admite como máximo 1 unidad entre todos '
+        f'los almacenes, contando traslados. Quedaría con {total.normalize():f}.'
+    )
+
+
+class InventoryStockAdminForm(InventoryStockForm):
+    """
+    The standalone stock page: one row changes, the others stay as stored. (In the item page the
+    formset checks all the rows of the submission together.)
+    """
+
+    def clean(self):
+        data = super().clean()
+        inventory = data.get('inventory') or getattr(self.instance, 'inventory', None)
+        quantity = data.get('quantity')
+        if inventory is None or quantity is None or not inventory.serial_number:
+            return data
+        previous = (
+            InventoryStock.objects.filter(pk=self.instance.pk, inventory=inventory)
+            .values_list('quantity', flat=True).first()
+        ) or Decimal('0')
+        if quantity > previous:
+            total = sum(serial_numbers.units_of([inventory.pk])[inventory.pk], quantity - previous)
+            if serial_numbers.exceeds_single_unit(total):
+                raise _single_unit_error(inventory.product_code, total)
+        return data
+
+
+class InventoryAdminForm(forms.ModelForm):
+    """SYSPCC-051: the serial typed here follows the same rule as the API."""
+
+    class Meta:
+        model = Inventory
+        fields = '__all__'
+
+    def clean_serial_number(self):
+        try:
+            serial = serial_numbers.normalize_serial_number(self.cleaned_data.get('serial_number'))
+        except ValueError as exc:
+            raise forms.ValidationError(str(exc))
+        # With the stock lines in the same submission, the formset checks what is being saved.
+        if self.instance.pk and 'stocks-TOTAL_FORMS' not in self.data:
+            item = _lock_item_and_stock(self.instance.pk)
+            try:
+                serial_numbers.ensure_serial_allowed(item, serial, show_figures=True)
+            except serial_numbers.SerializedItemSingleUnit as exc:
+                raise forms.ValidationError(str(exc.detail))
+        return serial
 
 
 class InventoryStockFormSet(forms.BaseInlineFormSet):
@@ -116,6 +206,26 @@ class InventoryStockFormSet(forms.BaseInlineFormSet):
             if key in seen:
                 raise forms.ValidationError('Hay dos líneas de stock para el mismo almacén.')
             seen.add(key)
+        self._check_single_unit()
+
+    def _check_single_unit(self):
+        """SYSPCC-051, over the lines as they are about to be saved."""
+        item = self.instance     # already carries the serial typed in the item form
+        if not item.serial_number or any(form.errors for form in self.forms):
+            return
+        total, previous_serial = Decimal('0'), ''
+        for form in self.forms:
+            if not form.cleaned_data.get('DELETE'):
+                total += form.cleaned_data.get('quantity') or Decimal('0')
+        if item.pk:
+            previous_serial = _lock_item_and_stock(item.pk).serial_number
+            existences, away = serial_numbers.units_of([item.pk])[item.pk]
+            total += away
+            # Nothing new: same serial and no more units than before.
+            if item.serial_number == previous_serial and total <= existences + away:
+                return
+        if serial_numbers.exceeds_single_unit(total):
+            raise _single_unit_error(item.product_code, total)
 
 
 class InventoryStockInline(admin.TabularInline):
@@ -123,24 +233,29 @@ class InventoryStockInline(admin.TabularInline):
     form = InventoryStockForm
     formset = InventoryStockFormSet
     extra = 0
-    readonly_fields = ['last_updated']
+    readonly_fields = ['loaned_quantity', 'unserviceable_quantity', 'last_updated']
 
 
 @admin.register(Inventory)
 class InventoryAdmin(admin.ModelAdmin):
+    form = InventoryAdminForm
     inlines = [InventoryStockInline]
-    list_display = ['product_code', 'description', 'unit', 'category', 'min_stock']
-    search_fields = ['product_code', 'description']
+    list_display = ['product_code', 'description', 'unit', 'category', 'serial_number', 'min_stock']
+    search_fields = ['product_code', 'description', 'serial_number']
     list_filter = ['category']
 
 
 @admin.register(InventoryStock)
 class InventoryStockAdmin(admin.ModelAdmin):
-    form = InventoryStockForm
-    list_display = ['inventory', 'warehouse_type', 'project', 'department', 'quantity', 'last_updated']
+    form = InventoryStockAdminForm
+    list_display = [
+        'inventory', 'warehouse_type', 'project', 'department', 'quantity', 'loaned_quantity',
+        'unserviceable_quantity', 'last_updated',
+    ]
     list_filter = ['warehouse_type']
-    search_fields = ['inventory__product_code', 'inventory__description']
-    readonly_fields = ['last_updated']
+    search_fields = ['inventory__product_code', 'inventory__description', 'inventory__serial_number']
+    # Lent and unserviceable units only change through their own operations (SYSPCC-051).
+    readonly_fields = ['loaned_quantity', 'unserviceable_quantity', 'last_updated']
 
 
 class ReceiptItemInline(admin.TabularInline):

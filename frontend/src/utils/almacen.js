@@ -1,5 +1,5 @@
 // SYSPCC-025 — reglas y formatos puros del módulo de almacén (sin React).
-import { extractErrorMessage } from './apiErrors';
+import { extractErrorMessage, extractLineErrors } from './apiErrors';
 // Los mensajes de usuario están en español (es-PE); la validación definitiva
 // siempre ocurre en el servidor, esto es solo para dar feedback inmediato.
 
@@ -81,6 +81,13 @@ export const floorLabel = (floor) => FLOOR_LABELS[floor] ?? '';
  * con «Todos los almacenes» es la suma). Sin el dato se asume 0: nunca el total global.
  */
 export const scopeStock = (item) => Number(item?.scope_stock ?? 0);
+
+/**
+ * How much can be taken out of the queried warehouse (SYSPCC-051): stock on hand minus what is
+ * loaned or unserviceable (`available_stock`, computed by the server). Without the field it falls
+ * back to `scope_stock`. Use it to show or cap exits; for stock on hand use `scopeStock`.
+ */
+export const availableStock = (item) => Number(item?.available_stock ?? item?.scope_stock ?? 0);
 
 const LEGACY_WAREHOUSE_NAMES = { CENTRAL: 'Almacén Central', SITE: 'Almacén de Obra', OFFICE: 'Oficina' };
 
@@ -188,6 +195,23 @@ export function checkLocationCode(text, layout, floor = null) {
     return { code: '', error: `El nivel debe estar entre ${Math.min(...levels)} y ${Math.max(...levels)}.` };
   }
   return { code: `${pavilionCode}${sectionNumber}-${level}`, error: '' };
+}
+
+const EXIT_LINE_FIELDS = { inventory: 'item', quantity: 'qty' };
+
+/**
+ * Per-line errors the server returns when registering an exit (`detail.items`). `lines` are the
+ * submitted lines, in order. Returns `{ byLine, message }`; `message` is '' when the error points
+ * at no line.
+ */
+export function exitLineErrors(err, lines) {
+  const rejected = extractLineErrors(err).filter(({ index }) => lines[index]);
+  const byLine = {};
+  rejected.forEach(({ index, field, message }) => {
+    const { id } = lines[index];
+    if (EXIT_LINE_FIELDS[field]) byLine[id] = { ...byLine[id], [EXIT_LINE_FIELDS[field]]: message };
+  });
+  return { byLine, message: rejected.map(({ index, message }) => `Ítem ${index + 1}: ${message}`).join(' ') };
 }
 
 /**

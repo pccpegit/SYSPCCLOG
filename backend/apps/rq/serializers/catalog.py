@@ -10,7 +10,7 @@ from rest_framework import serializers
 
 class RequestCatalogItemSerializer(serializers.Serializer):
     """
-    One row of GET /api/v1/request-catalog/. `available` is the CENTRAL pool
+    One row of GET /api/v1/request-catalog/. `available` is the AVAILABLE stock (SYSPCC-051) of the CENTRAL pool
     quantity (project and department both NULL).
     """
 

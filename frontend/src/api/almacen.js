@@ -37,6 +37,13 @@ export const updateWarehouse = (id, data) => client.patch(`/warehouse/warehouses
 export const getInventory = (params, warehouseId) =>
   client.get('/warehouse/inventory/', { params: scoped(params, warehouseId) });
 
+/**
+ * GET /warehouse/inventory/?serial_number= — items with exactly that serial (case-insensitive),
+ * paginated. Never call it with an empty serial: the server would not filter (SYSPCC-051).
+ */
+export const findInventoryBySerial = (serialNumber) =>
+  client.get('/warehouse/inventory/', { params: { serial_number: serialNumber } });
+
 /** GET /warehouse/inventory/{id}/ — single item detail */
 export const getInventoryItem = (id, warehouseId) =>
   get(`/warehouse/inventory/${id}/`, undefined, warehouseId);

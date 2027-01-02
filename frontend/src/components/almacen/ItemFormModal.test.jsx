@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders } from '../../test/renderWithProviders';
 import { LAYOUT, exactItem, makeItem } from '../../test/almacenFixtures';
@@ -379,5 +379,207 @@ describe('ItemFormModal — catálogo sin permiso (SYSPCC-045)', () => {
     await user.click(save());
     await waitFor(() => expect(api.createInventoryItem).toHaveBeenCalledTimes(1));
     expect(api.createInventoryItem.mock.calls[0][0]).not.toHaveProperty('min_stock');
+  });
+});
+
+describe('ItemFormModal — N° de serie (SYSPCC-051)', () => {
+  const serial = () => screen.getByRole('textbox', { name: 'N° de serie' });
+  const conflict = (detail) => ({
+    response: { status: 409, data: { error: true, status_code: 409, code: 'SERIALIZED_ITEM_SINGLE_UNIT', detail } },
+  });
+
+  it('es opcional, tiene ayuda asociada y máximo 100 caracteres', () => {
+    setup();
+    expect(serial()).toHaveAttribute('maxlength', '100');
+    expect(serial()).not.toHaveAttribute('aria-required');
+    expect(serial()).toHaveAccessibleDescription(
+      'Opcional. Con serie, el ítem es un solo equipo y admite 1 unidad. Registre cada equipo como un ítem aparte.',
+    );
+  });
+
+  it('al crear lo envía recortado', async () => {
+    const { user } = setup();
+    await fillNew(user);
+    await user.type(serial(), '  SN-123  ');
+    await user.click(save());
+    await waitFor(() => expect(api.createInventoryItem).toHaveBeenCalled());
+    expect(api.createInventoryItem.mock.calls[0][0]).toHaveProperty('serial_number', 'SN-123');
+  });
+
+  it('al editar lo precarga y envía el cambio (también vacío, para quitarlo)', async () => {
+    const { user } = setup({ item: exactItem({ id: 5, serial_number: 'SN-9' }) });
+    expect(serial()).toHaveValue('SN-9');
+    await user.clear(serial());
+    await user.click(save());
+    await waitFor(() => expect(api.patchInventoryItem).toHaveBeenCalled());
+    expect(api.patchInventoryItem.mock.calls[0][1]).toHaveProperty('serial_number', '');
+  });
+
+  it('el 409 muestra el mensaje del servidor en el campo, lo enfoca y conserva lo escrito', async () => {
+    const detail = 'El ítem tiene 4 unidades: un ítem con serie solo puede tener 1.';
+    api.patchInventoryItem.mockRejectedValue(conflict(detail));
+    const { user, onSaved } = setup({ item: exactItem({ id: 5 }) });
+    await user.type(serial(), 'SN-77');
+    await user.click(save());
+    expect(await screen.findByText(detail)).toBeInTheDocument();
+    expect(serial()).toHaveAttribute('aria-invalid', 'true');
+    expect(serial()).toHaveAccessibleDescription(expect.stringContaining(detail));
+    await waitFor(() => expect(serial()).toHaveFocus());
+    expect(serial()).toHaveValue('SN-77');
+    expect(screen.getByRole('alert')).toHaveTextContent('Revise los campos marcados.');
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it('un 409 sin detalle usa el mensaje propio y no muestra el código', async () => {
+    api.createInventoryItem.mockRejectedValue(conflict(undefined));
+    const { user } = setup();
+    await fillNew(user);
+    await user.type(serial(), 'SN-1');
+    await user.click(save());
+    expect(await screen.findByText('Un ítem con serie es un solo equipo: solo puede tener 1 unidad.')).toBeInTheDocument();
+    expect(screen.queryByText(/SERIALIZED_ITEM/)).not.toBeInTheDocument();
+  });
+});
+
+describe('ItemFormModal — aviso de serie repetida (SYSPCC-051)', () => {
+  const serial = () => screen.getByRole('textbox', { name: 'N° de serie' });
+  const page = (...results) => ({ data: { count: results.length, results } });
+  const OTHER = makeItem({ id: 40, product_code: 'EQP000040', description: 'Taladro Bosch' });
+  const notice = /Esta serie ya figura en otro ítem/;
+
+  // Braces on purpose: a function returned by beforeEach would run as its cleanup.
+  beforeEach(() => { api.findInventoryBySerial.mockResolvedValue(page()); });
+
+  it('avisa con el otro ítem, sin robar el foco, y deja guardar', async () => {
+    api.findInventoryBySerial.mockResolvedValue(page(OTHER));
+    const { user } = setup();
+    await fillNew(user);
+    await user.type(serial(), 'SN-1');
+    expect(await screen.findByText(notice)).toHaveTextContent(
+      'Esta serie ya figura en otro ítem: EQP000040 — Taladro Bosch. Si es otro equipo (otra marca o modelo), puede guardar igual.',
+    );
+    expect(serial()).toHaveFocus();
+    expect(serial()).toHaveAccessibleDescription(expect.stringContaining('EQP000040'));
+    expect(serial()).not.toHaveAttribute('aria-invalid');
+    // Una sola consulta, no una por tecla.
+    expect(api.findInventoryBySerial).toHaveBeenCalledTimes(1);
+    expect(api.findInventoryBySerial).toHaveBeenCalledWith('SN-1');
+    await user.click(save());
+    await waitFor(() => expect(api.createInventoryItem).toHaveBeenCalled());
+  });
+
+  it('con varias coincidencias nombra la primera y cuenta las demás', async () => {
+    api.findInventoryBySerial.mockResolvedValue({ data: { count: 3, results: [OTHER] } });
+    const { user } = setup();
+    await user.type(serial(), 'SN-1');
+    expect(await screen.findByText(notice)).toHaveTextContent('EQP000040 — Taladro Bosch (y 2 más).');
+  });
+
+  it('sin coincidencias no avisa', async () => {
+    const { user } = setup();
+    await user.type(serial(), 'SN-2');
+    await waitFor(() => expect(api.findInventoryBySerial).toHaveBeenCalled());
+    expect(screen.queryByText(notice)).not.toBeInTheDocument();
+  });
+
+  it('al editar no cuenta el propio ítem', async () => {
+    const own = exactItem({ id: 5, serial_number: 'SN-5' });
+    api.findInventoryBySerial.mockResolvedValue(page(own));
+    setup({ item: own });
+    await waitFor(() => expect(api.findInventoryBySerial).toHaveBeenCalledWith('SN-5'));
+    expect(screen.queryByText(notice)).not.toBeInTheDocument();
+  });
+
+  it('si la consulta falla no muestra nada y se puede guardar', async () => {
+    api.findInventoryBySerial.mockRejectedValue(new Error('Network Error'));
+    const { user } = setup();
+    await fillNew(user);
+    await user.type(serial(), 'SN-3');
+    await waitFor(() => expect(api.findInventoryBySerial).toHaveBeenCalled());
+    expect(screen.queryByText(notice)).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await user.click(save());
+    await waitFor(() => expect(api.createInventoryItem).toHaveBeenCalled());
+  });
+
+  it('al vaciar la serie el aviso desaparece y no se consulta sin serie', async () => {
+    api.findInventoryBySerial.mockResolvedValue(page(OTHER));
+    const { user } = setup();
+    await user.type(serial(), 'SN-1');
+    await screen.findByText(notice);
+    await user.clear(serial());
+    expect(screen.queryByText(notice)).not.toBeInTheDocument();
+    expect(api.findInventoryBySerial).toHaveBeenCalledTimes(1);
+  });
+
+  it('una respuesta vieja no pisa a la más nueva', async () => {
+    let releaseOld;
+    api.findInventoryBySerial
+      .mockReturnValueOnce(new Promise((resolve) => { releaseOld = resolve; }))
+      .mockResolvedValueOnce(page());
+    const { user } = setup();
+    await user.type(serial(), 'SN-1');
+    await waitFor(() => expect(api.findInventoryBySerial).toHaveBeenCalledTimes(1));
+    await user.type(serial(), '0');
+    await waitFor(() => expect(api.findInventoryBySerial).toHaveBeenCalledTimes(2));
+    await act(async () => releaseOld(page(OTHER)));
+    expect(screen.queryByText(notice)).not.toBeInTheDocument();
+  });
+});
+
+describe('ItemFormModal — serie: errores y reintento (SYSPCC-051, QA)', () => {
+  const serial = () => screen.getByRole('textbox', { name: 'N° de serie' });
+
+  beforeEach(() => { api.findInventoryBySerial.mockResolvedValue({ data: { count: 0, results: [] } }); });
+
+  it('el 400 del campo se muestra junto a la serie', async () => {
+    const reason = 'El número de serie contiene caracteres no válidos.';
+    api.createInventoryItem.mockRejectedValue({
+      response: { status: 400, data: { error: true, status_code: 400, detail: { serial_number: [reason] } } },
+    });
+    const { user } = setup();
+    await fillNew(user);
+    await user.type(serial(), 'SN-1');
+    await user.click(save());
+    await waitFor(() => expect(serial()).toHaveAttribute('aria-invalid', 'true'));
+    expect(serial()).toHaveAccessibleDescription(expect.stringContaining(reason));
+  });
+
+  it('tras el 409 se corrige y guarda, y el error desaparece', async () => {
+    api.createInventoryItem
+      .mockRejectedValueOnce({ response: { status: 409, data: { code: 'SERIALIZED_ITEM_SINGLE_UNIT', detail: 'Ya hay 2.' } } })
+      .mockResolvedValueOnce({ data: { id: 900 } });
+    const { user, onSaved } = setup();
+    await fillNew(user);
+    await user.type(serial(), 'SN-1');
+    await user.click(save());
+    await screen.findByText('Ya hay 2.');
+    await user.clear(serial());
+    await user.click(save());
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(screen.queryByText('Ya hay 2.')).not.toBeInTheDocument();
+    expect(api.createInventoryItem.mock.calls[1][0]).toHaveProperty('serial_number', '');
+  });
+
+  it('otro 409 no se atribuye a la serie', async () => {
+    api.createInventoryItem.mockRejectedValue({
+      response: { status: 409, data: { code: 'OTRO', detail: 'Conflicto distinto.' } },
+    });
+    const { user } = setup();
+    await fillNew(user);
+    await user.click(save());
+    expect(await screen.findByRole('alert')).toHaveTextContent('Conflicto distinto.');
+    expect(serial()).not.toHaveAttribute('aria-invalid', 'true');
+  });
+
+  it('al abrir un ítem cuya serie ya está en otro, avisa sin que se escriba nada', async () => {
+    const own = exactItem({ id: 5, serial_number: 'SN-5' });
+    api.findInventoryBySerial.mockResolvedValue({
+      data: { count: 2, results: [own, makeItem({ id: 40, product_code: 'EQP000040', description: 'Otro' })] },
+    });
+    setup({ item: own });
+    const notice = await screen.findByText(/Esta serie ya figura en otro ítem/);
+    expect(notice).toHaveTextContent('EQP000040 — Otro.');
+    expect(notice).not.toHaveTextContent('más)');
   });
 });

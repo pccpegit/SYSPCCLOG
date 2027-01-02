@@ -64,6 +64,7 @@ from apps.warehouse.services import exports as exports_svc
 from apps.warehouse.services import kardex as kardex_svc
 from apps.warehouse.services import locations as locations_svc
 from apps.warehouse.services import movements as warehouse_svc
+from apps.warehouse.services import serial_numbers as serial_numbers_svc
 from apps.warehouse.services import site_locations as site_locations_svc
 from apps.warehouse.services import transfer_links as transfer_links_svc
 from apps.warehouse.services import transfers as transfers_svc
@@ -387,7 +388,18 @@ class InventoryViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets
 
     def perform_update(self, serializer):
         self._guard_storage_fields(serializer)
-        super().perform_update(serializer)
+        with transaction.atomic():
+            locked = serial_numbers_svc.lock_item(serializer.instance.pk)
+            if locked is None:
+                raise Http404
+            serial_numbers_svc.ensure_serial_allowed(
+                locked, serializer.validated_data.get('serial_number', ''),
+                show_figures=access.can_view_all(self.request.user),
+            )
+            # ``save`` writes every column: start from the row as it is now, so a stale copy
+            # cannot bring back a serial removed meanwhile.
+            serializer.instance = locked
+            super().perform_update(serializer)
 
     def perform_destroy(self, instance):
         """
@@ -434,8 +446,8 @@ class InventoryViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets
                 stock_rows_q(warehouses), site_location__icontains=search,
             ).values('inventory_id'))
         qs = catalog_svc.apply_catalog_filters(qs, params, also_search=also_search)
-        # Annotate total stock at the database level for filtering
-        qs = catalog_svc.annotate_total_stock(qs, self._stock_q())
+        # Annotate the available stock at the database level for filtering
+        qs = catalog_svc.annotate_available_stock(qs, self._stock_q())
         return catalog_svc.apply_stock_filters(
             qs, params,
             central_q=central_pool_q('stocks__'), central_in_scope=self._central_in_scope(),
@@ -560,9 +572,9 @@ class InventoryViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets
             raise access.CentralOnly()
         if not self._central_in_scope():
             return Response([])
-        items = catalog_svc.annotate_total_stock(
+        items = catalog_svc.annotate_available_stock(
             Inventory.objects.all(), central_pool_q('stocks__'),
-        ).filter(total_stock__lte=F('min_stock'))
+        ).filter(available_total__lte=F('min_stock'))
         result = [
             {
                 'id': item.id,
@@ -570,8 +582,8 @@ class InventoryViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets
                 'description': item.description,
                 'unit': item.unit,
                 'min_stock': float(item.min_stock),
-                'current_stock': float(item.total_stock),
-                'deficit': float(item.min_stock - item.total_stock),
+                'current_stock': float(item.available_total),
+                'deficit': float(item.min_stock - item.available_total),
             }
             for item in items
         ]
@@ -620,16 +632,16 @@ class InventoryViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets
                     'unit': inventory.unit,
                     'stock_central': (
                         None if not central_visible
-                        else float(central_stock.quantity) if central_stock else 0
+                        else float(central_stock.available_quantity) if central_stock else 0
                     ),
                     'stock_obra': (
                         None if site_warehouse is None
-                        else float(site_stock.quantity) if site_stock else 0
+                        else float(site_stock.available_quantity) if site_stock else 0
                     ),
                     'min_stock': float(inventory.min_stock),
                     'has_stock': bool(
-                        (central_stock and central_stock.quantity > 0)
-                        or (site_stock and site_stock.quantity > 0)
+                        (central_stock and central_stock.available_quantity > 0)
+                        or (site_stock and site_stock.available_quantity > 0)
                     ),
                     # SYSPCC-025 (Fase 4, paso 2: identificación de ubicaciones)
                     'location': inventory.location_display if self._show_locations() else '',
@@ -669,9 +681,9 @@ class InventoryViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets
         # Minimum stock and the location layout are of the Central: 0 when it is not in scope.
         low_stock_count = pending_location_count = 0
         if self._central_in_scope():
-            low_stock_count = catalog_svc.annotate_total_stock(
+            low_stock_count = catalog_svc.annotate_available_stock(
                 Inventory.objects.all(), central_pool_q('stocks__'),
-            ).filter(total_stock__lte=F('min_stock')).count()
+            ).filter(available_total__lte=F('min_stock')).count()
             pending_location_count = catalog_svc.filter_location_status(
                 Inventory.objects.all(), 'pending'
             ).count()
@@ -681,9 +693,9 @@ class InventoryViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets
             InventoryMovement.objects.all(), request.user, selected, 'warehouse_obj',
         )
         stocks = access.scope_queryset(InventoryStock.objects.all(), request.user, selected)
-        zero_stock_count = catalog_svc.annotate_total_stock(
+        zero_stock_count = catalog_svc.annotate_available_stock(
             Inventory.objects.all(), self._stock_q(),
-        ).filter(total_stock__lte=0).count()
+        ).filter(available_total__lte=0).count()
 
         in_transit = transfers_svc.units_in_transit(self._read_scope())
         # A transfer is neither a purchase nor consumption: counted apart (SYSPCC-047).

@@ -160,6 +160,7 @@ export default function KardexPage() {
             <Detail label="N° de orden">{item.order_number}</Detail>
             <Detail label="Marca">{item.brand}</Detail>
             <Detail label="Modelo">{item.model_name}</Detail>
+            <Detail label="N° de serie">{item.serial_number}</Detail>
             <Detail label="Proyecto">{item.project_name || item.project_code}</Detail>
             <Detail label="Stock mínimo">{isCentral && Number(item.min_stock) > 0 ? formatQty(item.min_stock) : ''}</Detail>
             <div className="col-span-2 sm:col-span-3 lg:col-span-5">

@@ -102,30 +102,23 @@ def upload_group_pdf_task(self, group_id: int):
 def check_low_stock_alerts():
     """
     Scan all inventory items and send an email alert for items whose
-    Central stock is at or below their minimum threshold (minimum stock is a
+    AVAILABLE Central stock is at or below their minimum threshold (minimum stock is a
     Central alert, SYSPCC-045).
     Runs daily at 7:30 AM via django-celery-beat.
     """
     from apps.warehouse.models import Inventory
+    from apps.warehouse.services.catalog import annotate_available_stock
     from apps.warehouse.services.scope import central_pool_q
     from django.conf import settings
     from django.core.mail import send_mail
-    from django.db.models import Sum, DecimalField, Value, F
-    from django.db.models.functions import Coalesce
+    from django.db.models import F
     from django.utils import timezone
     from django.utils.html import escape
 
     items = list(
-        Inventory.objects
-        .annotate(
-            total_stock=Coalesce(
-                Sum('stocks__quantity', filter=central_pool_q('stocks__')),
-                Value(0),
-                output_field=DecimalField(),
-            )
-        )
-        .filter(total_stock__lte=F('min_stock'), min_stock__gt=0)
-        .order_by('total_stock')
+        annotate_available_stock(Inventory.objects, central_pool_q('stocks__'))
+        .filter(available_total__lte=F('min_stock'), min_stock__gt=0)
+        .order_by('available_total')
     )
 
     if not items:
@@ -138,18 +131,18 @@ def check_low_stock_alerts():
             'LOW STOCK: %s (%s) — Stock: %s, Min: %s',
             item.product_code,
             item.description,
-            item.total_stock,
+            item.available_total,
             item.min_stock,
         )
 
     # Build HTML email
     now = timezone.localtime().strftime('%d/%m/%Y %H:%M')
-    critical = [i for i in items if float(i.total_stock) == 0]
-    low = [i for i in items if float(i.total_stock) > 0]
+    critical = [i for i in items if float(i.available_total) == 0]
+    low = [i for i in items if float(i.available_total) > 0]
 
     rows_html = ''
     for item in items:
-        stock = float(item.total_stock)
+        stock = float(item.available_total)
         min_s = float(item.min_stock)
         deficit = min_s - stock
         color = '#dc2626' if stock == 0 else '#d97706'
@@ -217,7 +210,7 @@ def check_low_stock_alerts():
     # Plain text fallback
     lines = [f'ALERTA DE STOCK BAJO - SYSPCC Almacen - {now}', '', f'{len(items)} items requieren atencion:', '']
     for item in items:
-        stock = float(item.total_stock)
+        stock = float(item.available_total)
         lines.append(f'  {item.product_code} | {item.description} | Stock: {stock:,.1f} | Min: {float(item.min_stock):,.1f}')
     text_content = '\n'.join(lines)
 

@@ -208,7 +208,7 @@ def lock_stock_rows(warehouse: Warehouse, inventory_ids) -> dict:
     Items without a row are absent. Must run inside a transaction.
 
     Legacy rows with the same key and no warehouse are adopted: the oldest one gets the foreign
-    key, or their quantity is added to the row that already has it and they are deleted.
+    key, or their quantities are added to the row that already has it and they are deleted.
     """
     rows = (
         InventoryStock.objects.select_for_update()
@@ -231,12 +231,16 @@ def _adopt(warehouse: Warehouse, rows: list) -> InventoryStock:
     rows.sort(key=lambda r: (r.warehouse_id is None, r.pk))  # the row with the FK survives
     survivor, orphans = rows[0], rows[1:]
     quantity = sum((r.quantity for r in rows), Decimal('0'))
+    # SYSPCC-051: what is lent or unserviceable moves with its units.
+    loaned = sum((r.loaned_quantity for r in rows), Decimal('0'))
+    unserviceable = sum((r.unserviceable_quantity for r in rows), Decimal('0'))
     if quantity > MAX_STOCK_QUANTITY:
         raise ValueError('La suma de las filas de stock excede la cantidad máxima permitida.')
 
     # Taken before anything changes: merged rows are deleted and this log is their only trace.
     detail = ', '.join(
-        f'id={r.pk} quantity={r.quantity} warehouse_id={r.warehouse_id} '
+        f'id={r.pk} quantity={r.quantity} loaned={r.loaned_quantity} '
+        f'unserviceable={r.unserviceable_quantity} warehouse_id={r.warehouse_id} '
         f'project_id={r.project_id} department_id={r.department_id}'
         for r in rows
     )
@@ -247,7 +251,12 @@ def _adopt(warehouse: Warehouse, rows: list) -> InventoryStock:
             InventoryStock.objects.filter(pk__in=[r.pk for r in orphans]).delete()
         survivor.warehouse = warehouse
         survivor.quantity = quantity
-        survivor.save(update_fields=['warehouse', 'quantity', 'site_location', 'last_updated'])
+        survivor.loaned_quantity = loaned
+        survivor.unserviceable_quantity = unserviceable
+        survivor.save(update_fields=[
+            'warehouse', 'quantity', 'loaned_quantity', 'unserviceable_quantity', 'site_location',
+            'last_updated',
+        ])
 
     # In the message, not in ``extra``: the production formatter does not print extra fields.
     logger.warning(

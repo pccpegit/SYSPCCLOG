@@ -76,6 +76,7 @@ from apps.core.enums import (
 from apps.rq.services.transition_roles import roles_for_action
 from apps.warehouse.permissions import CanReverseDelivery
 from apps.warehouse.services import transfers
+from apps.warehouse.services.availability import held_text
 from apps.warehouse.services.dispatch_totals import net_dispatched_by_item
 from apps.warehouse.services.movements import (
     as_warehouse,
@@ -99,6 +100,7 @@ AUTO_DISPATCH_NOTES_PREFIX = 'Despacho automático RQ '
 STOCK_DISCREPANCY_ACTION = 'STOCK_DISCREPANCY'
 # Acción del ActivityLog para líneas omitidas por falta de vínculo de catálogo confirmado.
 STOCK_UNLINKED_ACTION = 'STOCK_UNLINKED'
+STOCK_SERIAL_SKIPPED_ACTION = 'STOCK_SERIAL_SKIPPED'    # SYSPCC-051
 
 # SYSPCC-029: acciones del ActivityLog.
 DELIVERY_REGISTERED_ACTION = 'DELIVERY_REGISTERED'
@@ -112,6 +114,8 @@ DESTINATION_CHANGED_CODE = 'DELIVERY_DESTINATION_CHANGED'
 
 REASON_INSUFFICIENT_STOCK = 'INSUFFICIENT_STOCK'
 REASON_ERROR = 'ERROR'
+# SYSPCC-051: an equipment with serial only leaves whole (shortage reason and delivery line code).
+REASON_SERIAL_FRACTION = 'SERIAL_QUANTITY_NOT_INTEGER'
 
 _ZERO = Decimal('0')
 
@@ -127,6 +131,7 @@ class Shortage:
     dispatched: Decimal     # lo que sí salió
     available: Decimal      # stock del pool al momento de despachar
     reason: str = REASON_INSUFFICIENT_STOCK
+    held: str = ''          # lent / unserviceable in the pool (SYSPCC-051); '' if none
 
     @property
     def missing(self) -> Decimal:
@@ -139,7 +144,10 @@ class Shortage:
         )
         if self.reason == REASON_ERROR:
             return f'{text} (error al registrar el despacho)'
-        return f'{text} (disponible en el almacén central: {format_quantity(self.available)})'
+        if self.reason == REASON_SERIAL_FRACTION:
+            return f'{text} (tiene número de serie: es un solo equipo y solo sale entero)'
+        held = f'; {self.held}' if self.held else ''
+        return f'{text} (disponible en el almacén central: {format_quantity(self.available)}{held})'
 
 
 @dataclass
@@ -187,11 +195,14 @@ def _lock_items(request):
     return items
 
 
-def _lock_pool(inventory_ids) -> dict:
+def _lock_pool(inventory_ids, held: dict | None = None) -> dict:
     """
     {inventory_id: Decimal} del pool CENTRAL (ver `services/scope.central_pool_q`), con las filas
     de stock bloqueadas en orden de producto (sin deadlocks). Los productos sin fila no
     aparecen (0).
+
+    SYSPCC-051: each figure is the AVAILABLE stock (without what is lent or unserviceable).
+    ``held``, if given, is filled with {inventory_id: (loaned, unserviceable)}.
     """
     from apps.warehouse.models import InventoryStock
 
@@ -208,7 +219,12 @@ def _lock_pool(inventory_ids) -> dict:
         .order_by('inventory_id', 'pk')
     ):
         # Una fila heredada sin almacén puede convivir con la nueva: se suman.
-        pool[row.inventory_id] = pool.get(row.inventory_id, _ZERO) + row.quantity
+        pool[row.inventory_id] = pool.get(row.inventory_id, _ZERO) + row.available_quantity
+        if held is not None:
+            loaned, unserviceable = held.get(row.inventory_id, (_ZERO, _ZERO))
+            held[row.inventory_id] = (
+                loaned + row.loaned_quantity, unserviceable + row.unserviceable_quantity,
+            )
     return pool
 
 
@@ -238,11 +254,15 @@ def _plan_lines(request):
         return result
 
     result.destination = delivery_destination_for(request, lock=True)    # antes del stock
-    available = _lock_pool({item.inventory_item_id for item, _ in candidates})
+    held: dict = {}
+    available = _lock_pool({item.inventory_item_id for item, _ in candidates}, held)
 
     for item, remaining in candidates:
         pool = available.get(item.inventory_item_id, _ZERO)
         take = min(remaining, pool) if pool > _ZERO else _ZERO
+        reason = REASON_INSUFFICIENT_STOCK
+        if item.inventory_item.serial_number and take % 1:
+            take, reason = _ZERO, REASON_SERIAL_FRACTION     # the line stays, the others go
         if take > _ZERO:
             result.dispatched.append((item, take))
             available[item.inventory_item_id] = pool - take
@@ -250,7 +270,8 @@ def _plan_lines(request):
             result.shortages.append(Shortage(
                 request_item_id=item.pk, line_number=item.line_number,
                 product_code=item.inventory_item.product_code,
-                requested=remaining, dispatched=take, available=pool,
+                requested=remaining, dispatched=take, available=pool, reason=reason,
+                held=held_text(*held.get(item.inventory_item_id, ())),
             ))
     return result
 
@@ -359,6 +380,52 @@ def record_unlinked_lines(request, user, items, *, event: str) -> None:
     except Exception:
         logger.exception(
             'rq_fulfillment.unlinked_log_failed',
+            extra={'rq_number': request.rq_number, 'request_id': request.pk},
+        )
+
+
+def record_serialised_lines(request, user, items) -> None:
+    """
+    SYSPCC-051: the automatic entry of RECEIVED left out these purchase lines because their
+    catalog item has a serial (one piece of equipment) and the units do not fit. Same visibility
+    as ``record_unlinked_lines`` (structured log + ActivityLog). Never raises.
+    """
+    if not items:
+        return
+    from apps.rq.models import ActivityLog
+
+    for item in items:
+        logger.warning(
+            'rq_fulfillment.item_skipped.serialised rq_number=%s request_item_id=%s '
+            'inventory_id=%s', request.rq_number, item.pk, item.inventory_item_id,
+            extra={
+                'rq_number': request.rq_number, 'request_id': request.pk,
+                'request_item_id': item.pk, 'line_number': item.line_number,
+            },
+        )
+    try:
+        lines = '; '.join(
+            f'línea {i.line_number} ({i.inventory_item.product_code}, cantidad '
+            f'{format_quantity(i.quantity)})'
+            for i in items
+        )
+        with transaction.atomic():
+            ActivityLog.objects.create(
+                request=request,
+                user=user,
+                action=STOCK_SERIAL_SKIPPED_ACTION,
+                detail=(
+                    f'Equipos con número de serie que no se ingresaron automáticamente: {lines}. '
+                    'Un ítem con serie es un solo equipo y admite como máximo 1 unidad. '
+                    'Almacén / Logística: registre cada equipo recibido como un ítem propio con '
+                    'su número de serie e ingréselo a mano. Antes de despachar, revise estas '
+                    'líneas: siguen vinculadas al ítem anterior y la salida automática del '
+                    'requerimiento toma ese ítem, no el nuevo.'
+                ),
+            )
+    except Exception:
+        logger.exception(
+            'rq_fulfillment.serialised_log_failed',
             extra={'rq_number': request.rq_number, 'request_id': request.pk},
         )
 
@@ -516,6 +583,7 @@ LINE_UNLINKED = 'ITEM_NOT_LINKED'          # sin vínculo de catálogo o sin con
 LINE_OFF_CATALOG = 'ITEM_OFF_CATALOG'      # marcado fuera de catálogo: nunca mueve stock
 LINE_EXCEEDS_REMAINING = 'EXCEEDS_REMAINING'
 LINE_INSUFFICIENT_STOCK = 'INSUFFICIENT_STOCK'
+LINE_SERIAL_FRACTION = REASON_SERIAL_FRACTION      # fraction of an equipment with serial
 
 
 def _fixed(value: Decimal) -> str:
@@ -721,6 +789,14 @@ def deliver_request_items(request_id, user, lines, *, movement_date=None, notes:
                     'message': f'La cantidad supera lo pendiente de entregar ({format_quantity(remaining)}).',
                     'remaining': _fixed(remaining),
                 })
+            elif item.inventory_item.serial_number and quantity % 1:
+                problems.append(base | {
+                    'code': LINE_SERIAL_FRACTION,
+                    'message': (
+                        f'{item.inventory_item.product_code} tiene número de serie (es un solo '
+                        'equipo): solo se entrega entero, no en fracciones.'
+                    ),
+                })
             else:
                 plan.append((item, quantity))
 
@@ -732,22 +808,27 @@ def deliver_request_items(request_id, user, lines, *, movement_date=None, notes:
                 DESTINATION_CHANGED_CODE, destination_changed_message(destination),
                 extra={'delivery_destination': destination_data(destination)},
             )
-        pool = _lock_pool({item.inventory_item_id for item, _ in plan})
+        held: dict = {}
+        pool = _lock_pool({item.inventory_item_id for item, _ in plan}, held)
         shipped = []
         for item, quantity in plan:
-            held = pool.get(item.inventory_item_id, _ZERO)
-            if quantity > held:
+            free = pool.get(item.inventory_item_id, _ZERO)
+            if quantity > free:
+                note = held_text(*held.get(item.inventory_item_id, ()))
+                figure = format_quantity(free)
+                if note:
+                    figure += ' disponible' if free == 1 else ' disponibles'
                 problems.append({
                     'request_item_id': item.pk, 'line_number': item.line_number,
                     'code': LINE_INSUFFICIENT_STOCK,
                     'message': (
-                        f'El almacén central solo tiene {format_quantity(held)} de '
-                        f'{item.inventory_item.product_code}.'
+                        f'El almacén central solo tiene {figure} de '
+                        f'{item.inventory_item.product_code}{f" ({note})" if note else ""}.'
                     ),
-                    'available': _fixed(held),
+                    'available': _fixed(free),
                 })
                 continue
-            pool[item.inventory_item_id] = held - quantity
+            pool[item.inventory_item_id] = free - quantity
             shipped.append((item, quantity))
 
         if problems:
@@ -1010,6 +1091,8 @@ def reverse_delivery(request_id, dispatch_id, user, *, reason: str, movement_dat
                 registered_by=user,
                 movement_date=movement_date,
                 guide_number=guide,
+                # In transit: these same units are the ones coming back (SYSPCC-051).
+                arriving_transfer_id=transfer.pk if transfer else None,
             )
         except ValueError as exc:   # entry above the maximum stock the column can hold
             raise DeliveryError('REVERSE_FAILED', str(exc)) from exc

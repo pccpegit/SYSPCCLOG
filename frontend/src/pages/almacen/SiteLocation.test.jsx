@@ -170,7 +170,7 @@ describe('Inventario en un almacén de obra — ubicación', () => {
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
     expect(screen.queryByText(/al pulsar enter/i)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^asignar ubicación a EPP/i })).toBeInTheDocument();
-    expect(screen.getByRole('searchbox', { name: 'Buscar' })).toHaveAttribute('placeholder', 'Buscar por código, descripción, OC o packing list…');
+    expect(screen.getByRole('searchbox', { name: 'Buscar' })).toHaveAttribute('placeholder', 'Buscar por código, descripción, serie, OC o packing list…');
   });
 });
 

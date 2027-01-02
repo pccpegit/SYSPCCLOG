@@ -27,6 +27,8 @@ from apps.core.enums import (
     WarehouseOriginChoices,
 )
 from apps.warehouse.models import Inventory, InventoryStock, InventoryMovement, MovementGroup, Warehouse
+from apps.warehouse.services import serial_numbers
+from apps.warehouse.services.availability import held_suffix
 from apps.warehouse.models.inventory import MAX_STOCK_QUANTITY
 from apps.warehouse.services.guides import next_guide_number
 from apps.warehouse.services.site_locations import require_site_warehouse
@@ -35,6 +37,7 @@ from apps.warehouse.services.access import (
     UseTransferEndpoint,
     WarehouseInactive,
     WarehouseNotFound,
+    can_view_all,
     ensure_can_operate,
 )
 from apps.warehouse.services.scope import (
@@ -313,6 +316,7 @@ def register_entry_batch(
     destination_personal_id=None,
     import_batch_id=None,
     from_transfer: bool = False,
+    arriving_transfer_id=None,
 ):
     """
     Register multiple inventory entries as a single vale (MovementGroup).
@@ -328,6 +332,10 @@ def register_entry_batch(
     The keyword-only arguments are optional (SYSPCC-025); callers that do not
     pass them (e.g. the WorkflowEngine) behave exactly as before, with
     ``movement_date`` defaulting to today (America/Lima).
+
+    ``arriving_transfer_id``: transfer whose pending units are the ones entering now (reception,
+    cancellation, settlement, reversal of a delivery); only matters for items with serial, which
+    raise ``SerializedItemSingleUnit`` past one unit (see ``services/serial_numbers.py``).
 
     Returns the created MovementGroup.
     """
@@ -352,6 +360,18 @@ def register_entry_batch(
     if any(d.get('location') for d in items_data):
         require_site_warehouse(warehouse_obj)
 
+    incoming: dict = {}
+    for d in items_data:
+        incoming[d['inventory_id']] = incoming.get(d['inventory_id'], Decimal('0')) + Decimal(str(d['quantity']))
+    # SYSPCC-051: item rows are locked before any numbering or stock row.
+    serialised = serial_numbers.lock_for_new_units(incoming)
+    if serialised:
+        serial_numbers.ensure_room_for(
+            {inv_id: incoming[inv_id] for inv_id in serialised},
+            arriving_transfer_id=arriving_transfer_id,
+            show_figures=can_view_all(registered_by),
+        )
+
     group = MovementGroup.objects.create(
         group_number=_generate_group_number('ENTRY'),
         movement_type='ENTRY',
@@ -370,9 +390,6 @@ def register_entry_batch(
     # concurrent batches touching the same items cannot deadlock. The locked quantity also
     # lets us refuse an entry that would overflow the DECIMAL(12, 3) column (repeated lines
     # of one item are added up first, like the exit does).
-    incoming: dict = {}
-    for d in items_data:
-        incoming[d['inventory_id']] = incoming.get(d['inventory_id'], Decimal('0')) + Decimal(str(d['quantity']))
     for inv_id in sorted(incoming):
         inventory = Inventory.objects.get(pk=inv_id)
         pre_stock = _get_or_create_stock(inventory, warehouse_obj, project_id)
@@ -511,16 +528,28 @@ def register_exit_batch(
             + Decimal(str(item_data['quantity']))
         )
 
+    # SYSPCC-051: an equipment with serial never leaves in fractions, whatever the path.
+    fractional = {
+        item_data['inventory_id'] for item_data in items_data
+        if Decimal(str(item_data['quantity'])) % 1
+    }
+
     locked_stocks: dict[int, InventoryStock] = {}
     for inv_id in sorted(requested_by_inventory):
         inventory = Inventory.objects.get(pk=inv_id)
+        if inv_id in fractional and inventory.serial_number:
+            raise ValueError(
+                f'{inventory.product_code} tiene número de serie (es un solo equipo): solo puede '
+                'salir entero, no en fracciones.'
+            )
         stock = _get_or_create_stock(inventory, warehouse_obj, project_id)
         stock = InventoryStock.objects.select_for_update().get(pk=stock.pk)
         requested = requested_by_inventory[inv_id]
-        if stock.quantity < requested:
+        if stock.available_quantity < requested:
             raise ValueError(
                 f'Stock insuficiente para {inventory.product_code}. '
-                f'Disponible: {format_quantity(stock.quantity)}, solicitado: {format_quantity(requested)}'
+                f'Disponible: {format_quantity(stock.available_quantity)}{held_suffix(stock)}, '
+                f'solicitado: {format_quantity(requested)}'
             )
         locked_stocks[inv_id] = stock
 
@@ -698,21 +727,27 @@ def register_adjustment(
 
     `quantity` is the signed delta: positive = stock increase, negative = decrease.
     The movement stores the absolute value; the direction is captured by source/destination type.
-    Raises ValueError if the adjustment would produce negative stock.
+    Raises ValueError if the adjustment would take more than the available stock.
     No MovementGroup is created for adjustments.
     """
     # Same lock pattern as register_exit_batch: hold a row lock for the duration of
     # the transaction so a concurrent adjustment/exit can't race past this check.
     warehouse_obj, warehouse, project_id = _prepare_write(registered_by, warehouse, project_id)
+    qty = Decimal(str(quantity))
+    if qty > 0 and serial_numbers.lock_for_new_units([inventory.pk]):
+        serial_numbers.ensure_room_for(
+            {inventory.pk: qty}, show_figures=can_view_all(registered_by),
+        )
     stock = _get_or_create_stock(inventory, warehouse_obj, project_id)
     stock = InventoryStock.objects.select_for_update().get(pk=stock.pk)
 
-    qty = Decimal(str(quantity))
     new_qty = stock.quantity + qty
-    if new_qty < 0:
+    # SYSPCC-051: what is lent or unserviceable cannot be written off by a plain adjustment.
+    if qty < 0 and stock.available_quantity + qty < 0:
+        held = held_suffix(stock)
         raise ValueError(
-            f'El ajuste resultaría en stock negativo. '
-            f'Stock actual: {format_quantity(stock.quantity)}, ajuste: {format_quantity(qty)}'
+            f'El ajuste resultaría en stock {"disponible " if held else ""}negativo. '
+            f'Stock actual: {format_quantity(stock.quantity)}{held}, ajuste: {format_quantity(qty)}'
         )
     if new_qty > MAX_STOCK_QUANTITY:
         raise ValueError(

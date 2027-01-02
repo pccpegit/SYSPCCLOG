@@ -35,9 +35,17 @@ CATALOG: dict[str, tuple[str, str]] = {
     'HOJA_FALTANTE': (BLOCKER, 'Falta la hoja {sheet} en el libro.'),
     'CABECERA_FALTANTE': (BLOCKER, 'En la hoja {sheet} faltan las columnas obligatorias: {columns}.'),
     'ITEM_DESCONOCIDO': (BLOCKER, 'El ítem {code} no figura en la hoja de catálogo ni en el inventario del sistema.'),
-    'STOCK_NEGATIVO': (BLOCKER, 'El stock de {code} quedaría negativo ({quantity}) al aplicar los movimientos.'),
+    'STOCK_NEGATIVO': (
+        BLOCKER, 'El stock{qualifier} de {code} quedaría negativo ({quantity}) al aplicar los movimientos{held}.',
+    ),
     'STOCK_EXCEDIDO': (
         BLOCKER, 'El stock de {code} superaría el máximo permitido ({quantity}) al aplicar los movimientos.',
+    ),
+    'SERIE_MAS_DE_UNA_UNIDAD': (
+        BLOCKER,
+        '{code} tiene número de serie (es un solo equipo): con este libro quedaría con fracciones '
+        'o con más de 1 unidad (contando todos los almacenes). Registre cada equipo como un ítem '
+        'aparte.',
     ),
     'CODIGO_DUPLICADO_DISTINTO': (BLOCKER, 'El código {code} aparece repetido con descripción o unidad distintas.'),
     'ALMACEN_NO_CENTRAL': (BLOCKER, '{origin} La importación de Excel es solo para el Almacén Central.'),
@@ -51,6 +59,9 @@ CATALOG: dict[str, tuple[str, str]] = {
     'FECHA_INVALIDA': (ERROR, 'La fecha no es válida.'),
     'FECHA_FUTURA': (ERROR, 'La fecha es posterior a hoy.'),
     'UNIDAD_EN_CONFLICTO': (ERROR, 'La unidad {file_unit} no coincide con la del sistema ({db_unit}) para {code}.'),
+    'SERIE_SALIDA_FRACCIONADA': (
+        ERROR, '{code} tiene número de serie (es un solo equipo): solo puede salir entero.',
+    ),
     'ITEM_VACIO': (ERROR, 'La fila no tiene código de ítem.'),
     'ITEM_OMITIDO': (ERROR, 'El ítem {code} se omitió por un error en su fila del catálogo.'),
     'FILA_INVALIDA': (ERROR, '{detail}'),
@@ -110,6 +121,8 @@ CODE_LABELS: dict[str, str] = {
     'ITEM_DESCONOCIDO': 'Ítem que no existe',
     'STOCK_NEGATIVO': 'El stock quedaría negativo',
     'STOCK_EXCEDIDO': 'El stock superaría el máximo permitido',
+    'SERIE_MAS_DE_UNA_UNIDAD': 'Equipo con serie con más de una unidad',
+    'SERIE_SALIDA_FRACCIONADA': 'Salida en fracciones de un equipo con serie',
     'CODIGO_DUPLICADO_DISTINTO': 'Código repetido con datos distintos',
     'ALMACEN_NO_CENTRAL': 'Fila de un almacén que no es el Central',
     'CANTIDAD_VACIA': 'Cantidad vacía',

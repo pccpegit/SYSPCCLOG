@@ -15,7 +15,7 @@ import { Banner, Card, ErrorBlock, Field, FocusHeading, LoadingBlock, PageHeader
 import { btnPrimary, btnSecondary, inputCls } from '../../components/almacen/uiStyles';
 import { FLOOR_OPTIONS, INTERNAL_TRANSFER_DESTINATION } from '../../data/almacenConstants';
 import {
-  countErrors, floorLabel, formatQty, localISODate, nextLineId, scopeStock, stockShortageMessage,
+  countErrors, floorLabel, formatQty, localISODate, nextLineId, availableStock, stockShortageMessage, exitLineErrors,
   validateMovementDate, validateQuantity,
 } from '../../utils/almacen';
 
@@ -102,7 +102,7 @@ function TransferenciaForm() {
   const shortage = (line) => {
     const item = itemById(line.inventory);
     if (!item || !(Number(line.quantity) > 0)) return '';
-    const available = scopeStock(item);
+    const available = availableStock(item);
     const requested = requestedByItem[line.inventory];
     return requested > available ? stockShortageMessage(item.product_code, available, requested) : '';
   };
@@ -166,7 +166,13 @@ function TransferenciaForm() {
       loadCatalog();
     } catch (err) {
       // Además del aviso pasajero, queda un mensaje fijo junto a los botones hasta el próximo intento.
-      const message = describe(err, 'No se pudo registrar la transferencia. Intente nuevamente.');
+      const rejected = exitLineErrors(err, lines);
+      if (Object.keys(rejected.byLine).length) {
+        setErrors({ lines: rejected.byLine });
+        focusFirstInvalid();
+      }
+      const message = rejected.message
+        || describe(err, 'No se pudo registrar la transferencia. Intente nuevamente.');
       setSubmitError(message);
       showToast({ type: 'error', message, duration: 8000 });
     } finally {
@@ -268,13 +274,13 @@ function TransferenciaForm() {
                 const item = itemById(line.inventory);
                 const lineErr = errors.lines?.[line.id] ?? {};
                 const short = shortage(line);
-                const available = item ? scopeStock(item) : 0;
+                const available = item ? availableStock(item) : 0;
                 return (
                   <li key={line.id} className="rounded-xl border border-gray-100 bg-gray-50 p-4">
                     <div role="group" aria-label={`Ítem ${idx + 1}`} className="flex gap-3 items-start">
                       <div className="flex-1 min-w-0 space-y-3">
                         <Field label={`Ítem ${idx + 1}`} id={`transfer-item-${line.id}`} required error={lineErr.item}>
-                          <ItemCombobox items={catalog.items} value={line.inventory} requireStock getStock={scopeStock} onChange={(v) => updateLine(line.id, 'inventory', v)} />
+                          <ItemCombobox items={catalog.items} value={line.inventory} requireStock getStock={availableStock} onChange={(v) => updateLine(line.id, 'inventory', v)} />
                         </Field>
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-start">
                           <Field label={`Cantidad${item?.unit ? ` (${item.unit})` : ''}`} id={`transfer-qty-${line.id}`} required error={lineErr.qty ?? short}>

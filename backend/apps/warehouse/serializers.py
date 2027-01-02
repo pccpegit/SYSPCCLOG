@@ -13,6 +13,7 @@ from apps.core.models import Personal, Project, User
 from apps.warehouse.models import Inventory, InventoryStock, InventoryMovement, MovementGroup
 from apps.warehouse.services import catalog as catalog_svc
 from apps.warehouse.services import locations as locations_svc
+from apps.warehouse.services import serial_numbers as serial_numbers_svc
 from apps.warehouse.services.epp import requires_integer_quantity
 from apps.warehouse.services.personal_matching import NO_DESTINATION_LABEL, destination_key
 from apps.warehouse.services.scope import find_legacy_warehouse
@@ -99,6 +100,23 @@ class SiteLocationField(serializers.CharField):
             raise serializers.ValidationError(str(exc))
 
 
+class SerialNumberField(serializers.CharField):
+    """Serial of one piece of equipment: trimmed, one line; ``""`` removes it."""
+
+    def __init__(self, **kwargs):
+        super().__init__(
+            max_length=serial_numbers_svc.SERIAL_NUMBER_MAX_LENGTH, allow_blank=True,
+            error_messages={'max_length': 'El número de serie admite como máximo {max_length} caracteres.'},
+            **kwargs,
+        )
+
+    def to_internal_value(self, data):
+        try:
+            return serial_numbers_svc.normalize_serial_number(super().to_internal_value(data))
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc))
+
+
 class SetLocationSerializer(serializers.Serializer):
     """POST body of ``inventory/{id}/set-location/``; ``location = ""`` clears it."""
 
@@ -150,10 +168,16 @@ def validate_not_a_guide(value):
 
 
 def validate_integer_quantity(inventory, quantity):
-    """EA / UND / PAR / JGO are counted in whole pieces."""
-    if requires_integer_quantity(inventory.unit) and quantity != quantity.to_integral_value():
+    """EA / UND / PAR / JGO are counted in whole pieces, and so is an item with serial."""
+    if quantity == quantity.to_integral_value():
+        return
+    if requires_integer_quantity(inventory.unit):
         raise serializers.ValidationError(
             {'quantity': f'La cantidad de {inventory.unit} debe ser un número entero.'}
+        )
+    if inventory.serial_number:
+        raise serializers.ValidationError(
+            {'quantity': 'Un ítem con número de serie es un solo equipo: la cantidad debe ser un número entero.'}
         )
 
 
@@ -203,6 +227,10 @@ def document_kwargs(validated: dict) -> dict:
     }
 
 
+def _decimal_sum(values) -> str:
+    return f"{sum(values, Decimal('0')):.3f}"
+
+
 class InventoryStockSerializer(serializers.ModelSerializer):
     warehouse = serializers.SerializerMethodField()
     warehouse_type_display = serializers.CharField(
@@ -211,6 +239,8 @@ class InventoryStockSerializer(serializers.ModelSerializer):
     project_code = serializers.CharField(
         source='project.code', read_only=True, default=None
     )
+    # SYSPCC-051: ``quantity`` minus what is lent and unserviceable.
+    available_quantity = serializers.DecimalField(max_digits=12, decimal_places=3, read_only=True)
 
     class Meta:
         model = InventoryStock
@@ -218,7 +248,9 @@ class InventoryStockSerializer(serializers.ModelSerializer):
             'id', 'warehouse_type', 'warehouse_type_display',
             'project_id', 'project_code', 'department_id',
             'quantity', 'last_updated', 'warehouse', 'site_location',
+            'loaned_quantity', 'unserviceable_quantity', 'available_quantity',
         ]
+        read_only_fields = ['loaned_quantity', 'unserviceable_quantity']
 
     def get_warehouse(self, obj):
         if obj.warehouse_id:
@@ -238,6 +270,11 @@ class InventoryListSerializer(serializers.ModelSerializer):
     total_stock = serializers.SerializerMethodField()
     # Quantity in the requested scope (decimal string); ``stocks`` only carries that scope.
     scope_stock = serializers.SerializerMethodField()
+    # SYSPCC-051, same scope and style as ``scope_stock``: how much of it is lent, unserviceable
+    # and free to leave.
+    loaned_stock = serializers.SerializerMethodField()
+    unserviceable_stock = serializers.SerializerMethodField()
+    available_stock = serializers.SerializerMethodField()
     # Where the item is in the requested scope (SYSPCC-046): see ``services/site_locations.py``.
     scope_location = serializers.SerializerMethodField()
     location_status = serializers.CharField(read_only=True)
@@ -250,8 +287,10 @@ class InventoryListSerializer(serializers.ModelSerializer):
         model = Inventory
         fields = [
             'id', 'product_code', 'description', 'unit', 'category',
-            'item_type', 'item_type_display', 'brand', 'model_name',
+            'item_type', 'item_type_display', 'brand', 'model_name', 'serial_number',
             'location', 'min_stock', 'total_stock', 'scope_stock', 'scope_location', 'stocks', 'created_at',
+            # SYSPCC-051
+            'loaned_stock', 'unserviceable_stock', 'available_stock',
             # SYSPCC-025
             'order_number', 'purchase_order_ref', 'packing_list', 'size',
             'floor', 'location_status', 'location_display', 'observation',
@@ -279,19 +318,30 @@ class InventoryListSerializer(serializers.ModelSerializer):
         )
 
     def get_scope_stock(self, obj) -> str:
-        return f"{sum((s.quantity for s in obj.stocks.all()), Decimal('0')):.3f}"
+        return _decimal_sum(s.quantity for s in obj.stocks.all())
+
+    def get_loaned_stock(self, obj) -> str:
+        return _decimal_sum(s.loaned_quantity for s in obj.stocks.all())
+
+    def get_unserviceable_stock(self, obj) -> str:
+        return _decimal_sum(s.unserviceable_quantity for s in obj.stocks.all())
+
+    def get_available_stock(self, obj) -> str:
+        return _decimal_sum(s.available_quantity for s in obj.stocks.all())
 
 
 class InventoryCreateUpdateSerializer(serializers.ModelSerializer):
     project = serializers.PrimaryKeyRelatedField(
         queryset=Project.objects.all(), required=False, allow_null=True
     )
+    # SYSPCC-051: the single-unit rule is checked on save, under the item lock (the view).
+    serial_number = SerialNumberField(required=False)
 
     class Meta:
         model = Inventory
         fields = [
             'product_code', 'description', 'unit', 'category',
-            'item_type', 'brand', 'model_name', 'location', 'min_stock',
+            'item_type', 'brand', 'model_name', 'serial_number', 'location', 'min_stock',
             # SYSPCC-025
             'order_number', 'purchase_order_ref', 'packing_list', 'size',
             'floor', 'observation', 'project',

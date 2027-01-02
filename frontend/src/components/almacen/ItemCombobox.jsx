@@ -1,6 +1,6 @@
 import { useId, useMemo, useState } from 'react';
 import { ChevronDown, Search } from 'lucide-react';
-import { foldText, formatQty, scopeStock, locationInfo } from '../../utils/almacen';
+import { availableStock, foldText, formatQty, locationInfo } from '../../utils/almacen';
 import { inputCls } from './uiStyles';
 
 const MAX_VISIBLE = 40;
@@ -19,8 +19,8 @@ export default function ItemCombobox({
   loading = false,
   disabled = false,
   requireStock = false,
-  getStock = scopeStock,
-  placeholder = 'Buscar ítem por código o descripción…',
+  getStock = availableStock,
+  placeholder = 'Buscar ítem por código, descripción o serie…',
   siteLocation = false,
   inputClassName = '',
   'aria-invalid': ariaInvalid,
@@ -45,6 +45,7 @@ export default function ItemCombobox({
     if (!needle) return items;
     return items.filter((i) =>
       foldText(i.product_code).includes(needle) || foldText(i.description).includes(needle)
+      || foldText(i.serial_number).includes(needle)
       || (siteLocation && foldText(i.scope_location).includes(needle)));
   }, [items, query, siteLocation]);
 
@@ -66,10 +67,10 @@ export default function ItemCombobox({
   const move = (delta) => {
     if (visible.length === 0) return;
     setOpen(true);
-    setActive((current) => {
-      const base = Math.min(current, visible.length - 1);
-      return (base + delta + visible.length) % visible.length;
-    });
+    const next = (activeIndex + delta + visible.length) % visible.length;
+    setActive(next);
+    // Focus stays on the input: without this the active option can end up out of view.
+    document.getElementById(`${inputId}-opt-${visible[next].id}`)?.scrollIntoView?.({ block: 'nearest' });
   };
 
   const onKeyDown = (event) => {
@@ -88,7 +89,8 @@ export default function ItemCombobox({
     }
   };
 
-  const shownValue = open || !selected ? query : `${selected.product_code} — ${selected.description}`;
+  const serialSuffix = selected?.serial_number ? ` · Serie ${selected.serial_number}` : '';
+  const shownValue = open || !selected ? query : `${selected.product_code} — ${selected.description}${serialSuffix}`;
   const activeId = open && visible[activeIndex] ? `${inputId}-opt-${visible[activeIndex].id}` : undefined;
 
   return (
@@ -155,6 +157,9 @@ export default function ItemCombobox({
                 <span className="min-w-0">
                   <span className="font-mono text-xs text-gray-500 mr-2">{item.product_code}</span>
                   <span className="text-gray-800">{item.description}</span>
+                  {item.serial_number && (
+                    <span className="block text-xs text-gray-600 break-all">Serie: {item.serial_number}</span>
+                  )}
                   <span className="block text-xs text-gray-500">
                     {/* En un almacén de obra manda su ubicación libre, no la del Central. */}
                     {siteLocation

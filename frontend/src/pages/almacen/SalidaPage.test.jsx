@@ -392,3 +392,84 @@ describe('SalidaPage — aviso de registro (concordancia y guía automática)', 
     expect(screen.queryByRole('link', { name: 'Ver movimientos recientes' })).not.toBeInTheDocument();
   });
 });
+
+describe('SalidaPage — disponible y errores de línea (SYSPCC-051)', () => {
+  it('limita por available_stock aunque las existencias alcancen', async () => {
+    api.getInventory.mockResolvedValue({ data: [{ ...ITEMS[0], available_stock: '1.000' }] });
+    const user = userEvent.setup();
+    renderWithProviders(<SalidaPage />);
+    await ready();
+    await pickWorker(user);
+    await pickItem(user, 1, /casco blanco/i);
+    await user.type(screen.getByLabelText(/^cantidad/i), '2');
+    expect(await screen.findByText('Stock insuficiente para EPP000001. Disponible: 1, solicitado: 2.')).toBeInTheDocument();
+    await user.click(submitBtn());
+    expect(api.registerEppDelivery).not.toHaveBeenCalled();
+  });
+
+  it('muestra junto a la cantidad el error de línea del servidor', async () => {
+    const reason = 'Un ítem con número de serie es un solo equipo: la cantidad debe ser un número entero.';
+    api.registerEppDelivery.mockRejectedValue({
+      response: { status: 400, data: { error: true, status_code: 400, detail: { items: [{ quantity: [reason] }] } } },
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<SalidaPage />);
+    await ready();
+    await pickWorker(user);
+    await pickItem(user, 1, /casco blanco/i);
+    await user.type(screen.getByLabelText(/^cantidad/i), '1');
+    await user.click(submitBtn());
+    await waitFor(() => expect(screen.getByLabelText(/^cantidad/i)).toHaveAccessibleDescription(reason));
+    expect(screen.getAllByText(`Ítem 1: ${reason}`).length).toBeGreaterThan(0);
+  });
+});
+
+describe('SalidaPage — egreso libre con lo retenido (SYSPCC-051, QA)', () => {
+  const held = (available) => api.getInventory.mockResolvedValue({
+    data: [{ ...ITEMS[0], available_stock: available }],
+  });
+
+  async function freeExit(user) {
+    renderWithProviders(<SalidaPage />);
+    await ready();
+    await user.click(screen.getByRole('radio', { name: /proyecto \/ obra/i }));
+    await user.type(screen.getByLabelText(/^destino/i), 'Frente de prueba');
+  }
+
+  it('dos líneas del mismo ítem se suman contra lo disponible', async () => {
+    held('2.000');
+    const user = userEvent.setup();
+    await freeExit(user);
+    await pickItem(user, 1, /casco blanco/i);
+    await user.type(screen.getByLabelText(/^cantidad/i), '2');
+    await user.click(screen.getByRole('button', { name: /agregar (otro )?ítem/i }));
+    await pickItem(user, 2, /casco blanco/i);
+    await user.type(screen.getAllByLabelText(/^cantidad/i)[1], '1');
+    expect((await screen.findAllByText('Stock insuficiente para EPP000001. Disponible: 2, solicitado: 3.')).length).toBeGreaterThan(0);
+    await user.click(submitBtn(/registrar egreso/i));
+    expect(api.registerExitBatch).not.toHaveBeenCalled();
+  });
+
+  it('un ítem con todo prestado no se puede elegir', async () => {
+    held('0.000');
+    const user = userEvent.setup();
+    await freeExit(user);
+    await user.click(lineCombo(1));
+    expect(await screen.findByRole('option', { name: /casco blanco/i })).toHaveAttribute('aria-disabled', 'true');
+  });
+
+  it('el error de línea del servidor queda en la cantidad y recibe el foco', async () => {
+    const reason = 'La cantidad de EA debe ser un número entero.';
+    api.registerExitBatch.mockRejectedValue({
+      response: { status: 400, data: { detail: { items: [{ quantity: [reason] }] } } },
+    });
+    const user = userEvent.setup();
+    await freeExit(user);
+    await pickItem(user, 1, /casco blanco/i);
+    await user.type(screen.getByLabelText(/^cantidad/i), '1');
+    await user.click(submitBtn(/registrar egreso/i));
+    await waitFor(() => expect(screen.getByLabelText(/^cantidad/i)).toHaveAttribute('aria-invalid', 'true'));
+    expect(screen.getByLabelText(/^cantidad/i)).toHaveAccessibleDescription(reason);
+    await waitFor(() => expect(screen.getByLabelText(/^cantidad/i)).toHaveFocus());
+  });
+});

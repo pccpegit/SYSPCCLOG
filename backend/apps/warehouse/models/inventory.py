@@ -37,6 +37,15 @@ class Inventory(models.Model):
     )
     brand = models.CharField(_('marca'), max_length=100, blank=True)
     model_name = models.CharField(_('modelo'), max_length=100, blank=True)
+    # SYSPCC-051: not unique on purpose (two brands may repeat a serial).
+    serial_number = models.CharField(
+        _('número de serie'),
+        max_length=100,
+        blank=True,
+        default='',
+        # Kept in the database so pods still running the previous release can insert rows.
+        db_default='',
+    )
     location = models.CharField(
         _('ubicación'),
         max_length=100,
@@ -85,6 +94,14 @@ class Inventory(models.Model):
         verbose_name = _('inventario')
         verbose_name_plural = _('inventario')
         ordering = ['product_code']
+        indexes = [
+            # Partial: most catalog items are not serialised.
+            models.Index(
+                fields=['serial_number'],
+                condition=~models.Q(serial_number=''),
+                name='inventory_serial_idx',
+            ),
+        ]
 
     def __str__(self) -> str:
         return f'{self.product_code} - {self.description}'
@@ -165,6 +182,24 @@ class InventoryStock(models.Model):
         default=0,
         validators=[MinValueValidator(0)],
     )
+    # SYSPCC-051: lent and unserviceable units are still part of ``quantity`` (they belong to
+    # the warehouse); these columns only say how much of it cannot be used right now.
+    loaned_quantity = models.DecimalField(
+        _('cantidad prestada'),
+        max_digits=12,
+        decimal_places=3,
+        default=0,
+        db_default=0,
+        validators=[MinValueValidator(0)],
+    )
+    unserviceable_quantity = models.DecimalField(
+        _('cantidad inoperativa'),
+        max_digits=12,
+        decimal_places=3,
+        default=0,
+        db_default=0,
+        validators=[MinValueValidator(0)],
+    )
     last_updated = models.DateTimeField(auto_now=True)
 
     class Meta:
@@ -181,6 +216,26 @@ class InventoryStock(models.Model):
                 condition=models.Q(quantity__gte=0),
                 name='inventory_stock_quantity_gte_0',
             ),
+            # SYSPCC-051: no exit path, even a forgotten one, can take what is lent or broken.
+            models.CheckConstraint(
+                condition=models.Q(loaned_quantity__gte=0),
+                name='inventory_stock_loaned_gte_0',
+                violation_error_message=_('La cantidad prestada no puede ser negativa.'),
+            ),
+            models.CheckConstraint(
+                condition=models.Q(unserviceable_quantity__gte=0),
+                name='inventory_stock_unserviceable_gte_0',
+                violation_error_message=_('La cantidad inoperativa no puede ser negativa.'),
+            ),
+            models.CheckConstraint(
+                condition=models.Q(
+                    quantity__gte=models.F('loaned_quantity') + models.F('unserviceable_quantity'),
+                ),
+                name='inventory_stock_held_lte_quantity',
+                violation_error_message=_(
+                    'Lo prestado más lo inoperativo no puede superar las existencias.'
+                ),
+            ),
             # SYSPCC-043: one row per item and warehouse. The legacy unique_together does not
             # protect the Central pool, because NULL project/department never collide.
             models.UniqueConstraint(
@@ -194,3 +249,10 @@ class InventoryStock(models.Model):
     def __str__(self) -> str:
         scope = self.project or self.department or 'Global'
         return f'{self.inventory.product_code} | {self.get_warehouse_type_display()} | {scope}: {self.quantity}'
+
+    @property
+    def available_quantity(self) -> Decimal:
+        """What can be taken out (SYSPCC-051); see ``services/availability.py``."""
+        from apps.warehouse.services.availability import available_of
+
+        return available_of(self)

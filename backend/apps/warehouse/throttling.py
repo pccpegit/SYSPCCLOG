@@ -61,6 +61,16 @@ class WarehouseLocationThrottle(ThrottleCacheMixin, UserRateThrottle):
         return self.THROTTLE_RATES.get(self.scope) or self.DEFAULT_RATE
 
 
+class WarehouseLoanThrottle(ThrottleCacheMixin, UserRateThrottle):
+    """Writes of the tool loans (SYSPCC-052, scope ``warehouse_loan``)."""
+
+    scope = 'warehouse_loan'
+    DEFAULT_RATE = '60/min'
+
+    def get_rate(self):
+        return self.THROTTLE_RATES.get(self.scope) or self.DEFAULT_RATE
+
+
 class WarehouseTransferThrottle(ThrottleCacheMixin, UserRateThrottle):
     """
     Writes of the transfers between warehouses (SYSPCC-047, scope ``warehouse_transfer``). A new

@@ -29,7 +29,8 @@ class Command(BaseCommand):
             f"destino={result['target']} filas de stock={result['stock_rows']} "
             f"(sumadas={result['stock_merged']}) cantidad={result['quantity']} "
             f"vales={result['movement_groups']} movimientos={result['movements']} "
-            f"despachos={result['dispatches']}"
+            f"despachos={result['dispatches']} préstamos={result['tool_loans']} "
+            f"inoperativos={result['out_of_service']}"
         )
         if dry_run:
             self.stdout.write(f'SIMULACIÓN, no se modificó nada: {summary}')

@@ -66,6 +66,17 @@ class CanDeliverEPP(_RolePermission):
     ALLOWED_ROLES = [CENTRAL_WAREHOUSE, SITE_WAREHOUSE]
 
 
+class CanHandTools(_RolePermission):
+    """
+    Lend, take back and cancel loans (SYSPCC-052). Which warehouse is decided by
+    ``access.ensure_can_hand_to_person`` in the service. No is_superuser bypass.
+    """
+
+    message = 'Solo Almacén Central y Almacén de Obra pueden prestar herramientas y registrar su devolución.'
+    code = 'WAREHOUSE_FORBIDDEN'
+    ALLOWED_ROLES = [CENTRAL_WAREHOUSE, SITE_WAREHOUSE]
+
+
 class CanManageWarehouses(_RolePermission):
     """Create, rename and (de)activate warehouses (SYSPCC-045)."""
 

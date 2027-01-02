@@ -8,6 +8,7 @@ EPP delivery without seeing anything else.
 """
 import logging
 
+from django.db.models import Q
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status, viewsets
 from rest_framework.permissions import IsAuthenticated
@@ -24,6 +25,22 @@ logger = logging.getLogger(__name__)
 
 MIN_QUERY_LENGTH = 3
 MAX_RESULTS = 20
+# SYSPCC-052: a document is only found when it is typed whole (never by a part of it).
+MIN_DNI_LENGTH = 8
+MIN_BADGE_LENGTH = 4
+MAX_DOCUMENT_LENGTH = 20     # ``Personal.dni`` / ``numero_fotocheck``
+
+
+def _document_q(text: str) -> Q:
+    """Workers whose whole DNI or badge number is ``text``; nothing for a short or long text."""
+    query = Q(pk__in=[])
+    if len(text) > MAX_DOCUMENT_LENGTH or ' ' in text:
+        return query
+    if len(text) >= MIN_DNI_LENGTH:
+        query |= Q(dni__iexact=text)
+    if len(text) >= MIN_BADGE_LENGTH:
+        query |= Q(numero_fotocheck__iexact=text)
+    return query
 
 
 class PersonalLookupViewSet(RejectNulQueryParamsMixin, viewsets.ViewSet):
@@ -32,6 +49,9 @@ class PersonalLookupViewSet(RejectNulQueryParamsMixin, viewsets.ViewSet):
 
     Restricted to the roles whose screens need it (``CanLookupPersonal``): the lookup returns the
     name, position and project of ACTIVE workers, so it must not be an open directory.
+
+    The text also matches a DNI or badge number typed WHOLE (SYSPCC-052). Neither is returned,
+    the answer does not say which field matched, and the searched text is never logged.
     """
 
     permission_classes = [IsAuthenticated, CanLookupPersonal]
@@ -59,18 +79,23 @@ class PersonalLookupViewSet(RejectNulQueryParamsMixin, viewsets.ViewSet):
             .select_related('proyecto')
             .only('id', 'apellidos_nombres', 'puesto', 'proyecto__code')
         )
-        results = []
+        exact = list(rows.filter(_document_q(raw)))
+        found = {person.pk: person for person in exact[:MAX_RESULTS]}
         for person in rows:
+            if len(found) >= MAX_RESULTS:
+                break
             haystack = normalize_name(person.apellidos_nombres).split()
             if all(any(token.startswith(w) or w in token for token in haystack) for w in wanted):
-                results.append({
-                    'id': person.pk,
-                    'full_name': person.apellidos_nombres,
-                    'position': person.puesto,
-                    'project_code': person.proyecto.code if person.proyecto_id else '',
-                })
-                if len(results) >= MAX_RESULTS:
-                    break
+                found[person.pk] = person
+        results = [
+            {
+                'id': person.pk,
+                'full_name': person.apellidos_nombres,
+                'position': person.puesto,
+                'project_code': person.proyecto.code if person.proyecto_id else '',
+            }
+            for person in found.values()
+        ]
 
         # Count only: never log what was searched or who matched.
         logger.info(

@@ -52,6 +52,10 @@ ALLOWED = {
     # SYSPCC-051: an item with serial is one unit in total, lent or broken included.
     ('warehouse/services/serial_numbers.py', 'units_of'): (1, 'single-unit rule counts existences'),
     ('warehouse/admin.py', 'InventoryStockAdminForm.clean'): (1, 'same rule on the admin stock page'),
+    # The detail of INSUFFICIENT_AVAILABLE_STOCK reports the existences next to the available.
+    ('warehouse/services/tool_loans.py', 'InsufficientAvailableStock.__init__'): (
+        1, 'reported in the error; the decision uses available_quantity',
+    ),
     # Writes and limits of the column itself.
     ('warehouse/services/movements.py', 'register_entry_batch'): (3, 'DECIMAL(12, 3) overflow of an entry'),
     ('warehouse/services/movements.py', 'register_exit_batch'): (1, 'F() decrement, after checking available'),

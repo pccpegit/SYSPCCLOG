@@ -1143,6 +1143,7 @@ class Command(BaseCommand):
 
         from apps.warehouse.models import Inventory, InventoryStock
         demo_codes = [item['product_code'] for item in DEMO_INVENTORY]
+        self._delete_demo_loans(inventory__product_code__in=demo_codes)
         InventoryStock.objects.filter(inventory__product_code__in=demo_codes).delete()
         Inventory.objects.filter(product_code__in=demo_codes).delete()
         self.stdout.write('  Deleted demo inventory items and stock.')
@@ -1171,6 +1172,14 @@ class Command(BaseCommand):
 
         User.objects.filter(username__in=demo_usernames).delete()
         self.stdout.write('  Deleted demo users.')
+
+    def _delete_demo_loans(self, **of_demo_data):
+        """SYSPCC-052: loans, returns and unserviceable records protect items and warehouses."""
+        from apps.warehouse.models import ToolLoan, ToolOutOfService, ToolReturn
+
+        ToolOutOfService.objects.filter(**of_demo_data).delete()
+        ToolReturn.objects.filter(**{f'loan__{key}': value for key, value in of_demo_data.items()}).delete()
+        ToolLoan.objects.filter(**of_demo_data).delete()
 
     def _seed_users(self, User, UserRole):
         self.stdout.write('Seeding demo users...')
@@ -1991,6 +2000,7 @@ class Command(BaseCommand):
         demo = list(Warehouse.objects.filter(demo_q))
         if not demo:
             return
+        self._delete_demo_loans(warehouse__in=demo)
         InventoryStock.objects.filter(warehouse__in=demo).delete()
         references = [
             (MovementGroup, 'warehouse_obj'), (InventoryMovement, 'warehouse_obj'),

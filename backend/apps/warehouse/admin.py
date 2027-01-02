@@ -5,13 +5,17 @@ Django admin for warehouse app.
 from decimal import Decimal
 
 from django import forms
-from django.contrib import admin
+from django.contrib import admin, messages
 from django.db import OperationalError, transaction
+from django.db.models import ProtectedError
 from apps.core.enums import WarehouseKindChoices, WarehouseOriginChoices
 from apps.warehouse.models import (
     Warehouse,
     WarehouseTransfer,
     WarehouseTransferItem,
+    ToolLoan,
+    ToolOutOfService,
+    ToolReturn,
     Inventory,
     InventoryStock,
     InventoryMovement,
@@ -60,6 +64,43 @@ class WarehouseAdmin(admin.ModelAdmin):
 _STOCK_KEY_FIELDS = ('warehouse_type', 'project', 'department')
 
 
+_BUSY_MESSAGE = 'Hay un movimiento de este ítem en curso. Vuelva a intentarlo en unos segundos.'
+
+
+def _is_held(row) -> bool:
+    return bool(row.loaned_quantity or row.unserviceable_quantity)
+
+
+def _held_row_message(row) -> str:
+    return (
+        f'No se puede borrar el stock de {row.inventory.product_code}: tiene material prestado o '
+        f'inoperativo{held_suffix(row)}.'
+    )
+
+
+def _lock_rows(**filters):
+    """
+    The stock rows matching ``filters``, locked and read now (NOWAIT: ``None`` when a movement or
+    a loan holds one). The locks last as long as the surrounding transaction.
+    """
+    try:
+        with transaction.atomic():
+            return list(
+                InventoryStock.objects.select_for_update(nowait=True, of=('self',))
+                .select_related('inventory').filter(**filters).order_by('pk')
+            )
+    except OperationalError:
+        return None
+
+
+def _delete_blockers(**filters) -> list:
+    """Why those rows cannot be deleted now: busy, or something lent or unserviceable."""
+    rows = _lock_rows(**filters)
+    if rows is None:
+        return [_BUSY_MESSAGE]
+    return [_held_row_message(row) for row in rows if _is_held(row)]
+
+
 def _canonical_key(data) -> tuple:
     """(warehouse_type, project, department) as the warehouse of those values would mirror it."""
     warehouse_type = data.get('warehouse_type')
@@ -90,6 +131,7 @@ class InventoryStockForm(forms.ModelForm):
 
     def clean(self):
         data = super().clean()
+        self._lock_held()
         self._check_held(data)
         if not data.get('warehouse_type') or self.instance.warehouse_id:
             return data
@@ -116,10 +158,39 @@ class InventoryStockForm(forms.ModelForm):
                 'quantity', f'No puede bajar de {held.normalize():f}{held_suffix(self.instance)}.',
             )
 
+    def _lock_held(self):
+        """
+        SYSPCC-052: the row stays locked until the admin transaction ends, and what is lent or
+        unserviceable is read again under that lock: saving cannot write back a figure read before
+        a loan. NOWAIT, like ``_lock_item_and_stock``.
+        """
+        if not self.instance.pk:
+            return
+        try:
+            with transaction.atomic():
+                held = (
+                    InventoryStock.objects.select_for_update(nowait=True)
+                    .filter(pk=self.instance.pk)
+                    .values_list('loaned_quantity', 'unserviceable_quantity').first()
+                )
+        except OperationalError:
+            raise forms.ValidationError(_BUSY_MESSAGE)
+        if held:
+            self.instance.loaned_quantity, self.instance.unserviceable_quantity = held
+
     def save(self, commit=True):
         if self.instance.warehouse_id is None:
             self.instance.warehouse = resolve_legacy_warehouse(*_canonical_key(self.cleaned_data))
         return super().save(commit)
+
+
+# Lock order of the admin, the one of the entries: item(s) FOR UPDATE first (blocking), stock rows
+# after, always NOWAIT.
+def _lock_items(inventory_ids) -> None:
+    list(
+        Inventory.objects.select_for_update().filter(pk__in=inventory_ids)
+        .order_by('pk').values_list('pk', flat=True)
+    )
 
 
 def _lock_item_and_stock(inventory_id):
@@ -136,9 +207,7 @@ def _lock_item_and_stock(inventory_id):
                 .filter(inventory_id=inventory_id).order_by('pk').values_list('pk', flat=True)
             )
     except OperationalError:
-        raise forms.ValidationError(
-            'Hay un movimiento de este ítem en curso. Vuelva a guardar en unos segundos.'
-        )
+        raise forms.ValidationError(_BUSY_MESSAGE)
     return item
 
 
@@ -179,14 +248,26 @@ class InventoryAdminForm(forms.ModelForm):
         model = Inventory
         fields = '__all__'
 
+    def full_clean(self):
+        """
+        The item is locked before anything is validated, so before any stock row of the lines
+        (this form is validated before its formsets), even if a field turns out to be invalid.
+        """
+        if self.is_bound and self.instance.pk:
+            with transaction.atomic():
+                _lock_items([self.instance.pk])
+        super().full_clean()
+
     def clean_serial_number(self):
         try:
             serial = serial_numbers.normalize_serial_number(self.cleaned_data.get('serial_number'))
         except ValueError as exc:
             raise forms.ValidationError(str(exc))
         # With the stock lines in the same submission, the formset checks what is being saved.
-        if self.instance.pk and 'stocks-TOTAL_FORMS' not in self.data:
-            item = _lock_item_and_stock(self.instance.pk)
+        if not self.instance.pk:
+            return serial
+        item = _lock_item_and_stock(self.instance.pk)
+        if 'stocks-TOTAL_FORMS' not in self.data:
             try:
                 serial_numbers.ensure_serial_allowed(item, serial, show_figures=True)
             except serial_numbers.SerializedItemSingleUnit as exc:
@@ -197,6 +278,16 @@ class InventoryAdminForm(forms.ModelForm):
 class InventoryStockFormSet(forms.BaseInlineFormSet):
     def clean(self):
         super().clean()
+        # Checked HERE: Django ignores the errors of a form marked for deletion, and the row it
+        # carries was read before any lock.
+        leaving = [
+            form.instance.pk for form in self.forms
+            if form.instance.pk and self.can_delete and self._should_delete_form(form)
+        ]
+        if leaving:
+            blockers = _delete_blockers(pk__in=leaving)
+            if blockers:
+                raise forms.ValidationError(blockers)
         seen = set()
         for form in self.forms:
             data = getattr(form, 'cleaned_data', None)
@@ -244,6 +335,32 @@ class InventoryAdmin(admin.ModelAdmin):
     search_fields = ['product_code', 'description', 'serial_number']
     list_filter = ['category']
 
+    def get_deleted_objects(self, objs, request):
+        """SYSPCC-052: deleting an item cascades to its stock rows: not with something held."""
+        ids = [obj.pk for obj in objs]
+        with transaction.atomic():
+            _lock_items(ids)       # before collecting: a movement in flight is then seen
+            blockers = _delete_blockers(inventory__in=ids)
+            deleted, count, perms, protected = super().get_deleted_objects(objs, request)
+        return deleted, count, perms, list(protected) + blockers
+
+    # ``get_deleted_objects`` is outside a transaction in the bulk action: checked again here.
+    def delete_model(self, request, obj):
+        self.delete_queryset(request, Inventory.objects.filter(pk=obj.pk))
+
+    def delete_queryset(self, request, queryset):
+        with transaction.atomic():
+            ids = list(queryset.values_list('pk', flat=True))
+            _lock_items(ids)
+            blockers = _delete_blockers(inventory__in=ids)
+            if not blockers:
+                try:
+                    queryset.delete()
+                except ProtectedError:      # something registered after the confirmation page
+                    blockers = [_BUSY_MESSAGE]
+        for message in blockers:
+            self.message_user(request, message, level=messages.ERROR)
+
 
 @admin.register(InventoryStock)
 class InventoryStockAdmin(admin.ModelAdmin):
@@ -256,6 +373,29 @@ class InventoryStockAdmin(admin.ModelAdmin):
     search_fields = ['inventory__product_code', 'inventory__description', 'inventory__serial_number']
     # Lent and unserviceable units only change through their own operations (SYSPCC-051).
     readonly_fields = ['loaned_quantity', 'unserviceable_quantity', 'last_updated']
+
+    def get_deleted_objects(self, objs, request):
+        """SYSPCC-052: a row with something lent or unserviceable cannot be deleted."""
+        deleted, count, perms, protected = super().get_deleted_objects(objs, request)
+        protected = list(protected) + _delete_blockers(pk__in=[obj.pk for obj in objs])
+        return deleted, count, perms, protected
+
+    # Locked and read again: a loan registered after the confirmation page wins.
+    def delete_model(self, request, obj):
+        self.delete_queryset(request, InventoryStock.objects.filter(pk=obj.pk))
+
+    def delete_queryset(self, request, queryset):
+        with transaction.atomic():
+            rows = _lock_rows(pk__in=list(queryset.values_list('pk', flat=True)))
+            if rows is None:
+                blockers = [_BUSY_MESSAGE]
+            else:
+                blockers = [_held_row_message(row) for row in rows if _is_held(row)]
+                InventoryStock.objects.filter(
+                    pk__in=[row.pk for row in rows if not _is_held(row)],
+                ).delete()
+        for message in blockers:
+            self.message_user(request, message, level=messages.ERROR)
 
 
 class ReceiptItemInline(admin.TabularInline):
@@ -351,3 +491,36 @@ class WarehouseTransferAdmin(_ReadOnly, admin.ModelAdmin):
     @admin.display(description='N° de traslado', ordering='pk')
     def number(self, obj):
         return obj.transfer_number
+
+
+# SYSPCC-052: loans are read only here. Every change goes through ``services/tool_loans.py``.
+class ToolReturnInline(_ReadOnly, admin.TabularInline):
+    model = ToolReturn
+    extra = 0
+
+
+@admin.register(ToolLoan)
+class ToolLoanAdmin(_ReadOnly, admin.ModelAdmin):
+    inlines = [ToolReturnInline]
+    list_display = [
+        'id', 'warehouse', 'inventory', 'worker_name', 'quantity', 'closed_quantity', 'kind',
+        'loan_date', 'due_date', 'closed_at',
+    ]
+    list_filter = ['warehouse', 'kind']
+    list_select_related = ['warehouse', 'inventory']
+    search_fields = ['worker_name', 'inventory__product_code', 'inventory__serial_number']
+
+
+@admin.register(ToolReturn)
+class ToolReturnAdmin(_ReadOnly, admin.ModelAdmin):
+    list_display = ['id', 'loan', 'quantity', 'condition', 'returned_on', 'received_by']
+    list_filter = ['condition']
+    list_select_related = ['loan__inventory', 'received_by']
+
+
+@admin.register(ToolOutOfService)
+class ToolOutOfServiceAdmin(_ReadOnly, admin.ModelAdmin):
+    list_display = ['id', 'warehouse', 'inventory', 'quantity', 'reason', 'reported_on', 'resolution']
+    list_filter = ['warehouse', 'reason', 'resolution']
+    list_select_related = ['warehouse', 'inventory']
+    search_fields = ['inventory__product_code', 'inventory__serial_number']

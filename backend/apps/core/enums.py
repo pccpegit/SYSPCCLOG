@@ -307,6 +307,32 @@ class TransferResolutionChoices(models.TextChoices):
     WRITE_OFF = 'WRITE_OFF', _('Dar de baja')
 
 
+class ToolLoanKindChoices(models.TextChoices):
+    """SYSPCC-052: kind of tool / equipment loan."""
+    REGULAR = 'REGULAR', _('Préstamo')
+    DAILY = 'DAILY', _('Diario')
+    FIELD = 'FIELD', _('En campo')
+
+
+class ToolReturnConditionChoices(models.TextChoices):
+    """SYSPCC-052: condition of what a worker hands back."""
+    OK = 'OK', _('Bien')
+    DAMAGED = 'DAMAGED', _('Dañado')
+    LOST = 'LOST', _('Perdido')
+
+
+class OutOfServiceReasonChoices(models.TextChoices):
+    """SYSPCC-052: why units are unserviceable."""
+    DAMAGED = 'DAMAGED', _('Dañado')
+    LOST = 'LOST', _('Perdido')
+
+
+class OutOfServiceResolutionChoices(models.TextChoices):
+    """SYSPCC-052: how an unserviceable record ended (empty = pending)."""
+    REPAIRED = 'REPAIRED', _('Reparado')
+    WRITTEN_OFF = 'WRITTEN_OFF', _('Dado de baja')
+
+
 # ---------------------------------------------------------------------------
 # Support / IT Ticket module enums
 # ---------------------------------------------------------------------------

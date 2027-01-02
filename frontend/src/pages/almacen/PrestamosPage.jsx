@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { CalendarDays, History, Users, Wrench } from 'lucide-react';
 import { useActiveWarehouse, useCanHandToPerson } from '../../context/useActiveWarehouse';
 import { useLoanSummary } from '../../context/loanSummary';
@@ -42,6 +42,7 @@ function ReturnSummary({ result, onDismiss }) {
               </li>
             ))}
           </ul>
+          <Link to="/almacen/inoperativos" className="mt-1 mr-5 inline-flex min-h-11 items-center font-semibold underline">Ver inoperativos</Link>
         </>
       )}
       <button type="button" onClick={onDismiss} className="mt-1 inline-flex min-h-11 items-center font-semibold underline">Cerrar aviso</button>

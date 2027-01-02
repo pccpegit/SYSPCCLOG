@@ -6,6 +6,7 @@ from rest_framework.routers import DefaultRouter
 
 from apps.warehouse.views import InventoryViewSet, MovementViewSet, OneDriveViewSet, PendingRequestsViewSet
 from apps.warehouse.views_imports import InventoryImportViewSet
+from apps.warehouse.views_out_of_service import OutOfServiceViewSet
 from apps.warehouse.views_personal import PersonalLookupViewSet
 from apps.warehouse.views_rq import PendingRequestDeliveryViewSet
 from apps.warehouse.views_tool_loans import ToolLoanViewSet
@@ -18,6 +19,7 @@ router = DefaultRouter()
 router.register(r'warehouses', WarehouseViewSet, basename='warehouses')
 router.register(r'transfers', WarehouseTransferViewSet, basename='transfers')
 router.register(r'tool-loans', ToolLoanViewSet, basename='tool-loans')
+router.register(r'out-of-service', OutOfServiceViewSet, basename='out-of-service')
 router.register(r'inventory', InventoryViewSet, basename='inventory')
 router.register(r'movements', MovementViewSet, basename='movements')
 router.register(r'onedrive', OneDriveViewSet, basename='onedrive')

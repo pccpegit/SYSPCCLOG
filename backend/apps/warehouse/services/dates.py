@@ -1,5 +1,7 @@
-"""Display of the operational date of a movement (SYSPCC-025)."""
+"""Operational dates: their lower bound and how a movement's one is displayed (SYSPCC-025)."""
+from datetime import date
 
+MIN_OPERATIONAL_DATE = date(2000, 1, 1)     # same window the importer accepts (2000-2099)
 NO_DATE_LABEL = 'Sin fecha'
 DISPLAY_DATE_FORMAT = '%d/%m/%Y'
 

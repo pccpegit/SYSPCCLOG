@@ -2,7 +2,6 @@
 Warehouse serializers for standalone inventory management.
 """
 import re
-from datetime import date
 from decimal import Decimal
 
 from django.db.models.functions import Trim, Upper
@@ -20,11 +19,11 @@ from apps.warehouse.services.scope import find_legacy_warehouse
 from apps.warehouse.services import transfer_links as transfer_links_svc
 from apps.warehouse.services import site_locations as site_locations_svc
 from apps.warehouse.serializers_warehouses import warehouse_ref
+from apps.warehouse.services.dates import MIN_OPERATIONAL_DATE
 from apps.core.enums import MovementSourceChoices, MovementDestinationChoices
 
 
 MAX_BIGINT = 2 ** 63 - 1
-MIN_OPERATIONAL_DATE = date(2000, 1, 1)     # same window the importer accepts (2000-2099)
 MAX_BATCH_ITEMS = 200                        # lines in one vale; a paper vale holds a few dozen
 MAX_NOTES_LENGTH = 2000                      # header observations of a vale / movement
 

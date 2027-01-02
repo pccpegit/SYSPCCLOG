@@ -13,6 +13,8 @@ from apps.warehouse.models import (
     InventoryMovement,
     InventoryStock,
     MovementGroup,
+    ToolLoan,
+    ToolOutOfService,
     Warehouse,
     WarehouseDispatch,
     WarehouseTransfer,
@@ -36,8 +38,8 @@ class AssignmentError(Exception):
 @transaction.atomic
 def assign_legacy_site_warehouse(project_code: str, *, dry_run: bool = False) -> dict:
     """
-    Move stock, movements, vales and dispatches of the historical pool to the warehouse of
-    ``project_code``. Idempotent: a second run finds nothing. Returns the counters.
+    Move stock, movements, vales, dispatches, loans and unserviceable records of the historical
+    pool to the warehouse of ``project_code``. Idempotent: a second run finds nothing. Returns the counters.
     """
     # Lock order, the one of the movements: warehouses, then stock (by item), then documents.
     # ``no_key``: inserting a movement (FOR KEY SHARE on its warehouse) is not blocked by itself;
@@ -58,7 +60,8 @@ def assign_legacy_site_warehouse(project_code: str, *, dry_run: bool = False) ->
 
     result = {
         'stock_rows': 0, 'stock_merged': 0, 'quantity': Decimal('0'),
-        'movement_groups': 0, 'movements': 0, 'dispatches': 0, 'target': target.code,
+        'movement_groups': 0, 'movements': 0, 'dispatches': 0,
+        'tool_loans': 0, 'out_of_service': 0, 'target': target.code,
     }
     if legacy is None:
         return result
@@ -121,6 +124,13 @@ def assign_legacy_site_warehouse(project_code: str, *, dry_run: bool = False) ->
             'quantity', 'loaned_quantity', 'unserviceable_quantity', 'site_location', 'last_updated',
         ])
 
+    # SYSPCC-052: they follow the units counted in the two columns moved above (after the stock
+    # rows, which is also the lock order of a loan or a return).
+    result['tool_loans'] = ToolLoan.objects.filter(warehouse=legacy).update(warehouse=target)
+    result['out_of_service'] = (
+        ToolOutOfService.objects.filter(warehouse=legacy).update(warehouse=target)
+    )
+
     # Dispatches first: their filter reads the vales that are re-pointed below.
     dispatches.update(origin_warehouse=target)
     for queryset in (movements, groups):
@@ -135,8 +145,9 @@ def assign_legacy_site_warehouse(project_code: str, *, dry_run: bool = False) ->
     else:
         logger.warning(
             'warehouse.assign_legacy.done target=%s stock_rows=%s merged=%s quantity=%s '
-            'movement_groups=%s movements=%s dispatches=%s',
+            'movement_groups=%s movements=%s dispatches=%s tool_loans=%s out_of_service=%s',
             target.code, result['stock_rows'], result['stock_merged'], result['quantity'],
             result['movement_groups'], result['movements'], result['dispatches'],
+            result['tool_loans'], result['out_of_service'],
         )
     return result

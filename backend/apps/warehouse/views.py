@@ -218,6 +218,16 @@ class ItemHasMovements(APIException):
     default_code = 'item_has_movements'
 
 
+class ItemHasLoans(APIException):
+    """Loans and unserviceable records protect the item even without movements (SYSPCC-052)."""
+
+    status_code = status.HTTP_409_CONFLICT
+    default_detail = (
+        'El ítem tiene préstamos o equipos inoperativos registrados y no se puede eliminar.'
+    )
+    default_code = 'item_has_loans'
+
+
 class ItemLinkedToRequests(APIException):
     """
     Request lines point at the catalog item (``RequestItem.inventory_item``, SET_NULL).
@@ -426,7 +436,14 @@ class InventoryViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets
         try:
             return super().destroy(request, *args, **kwargs)
         except ProtectedError:
-            # Movements point at the item with on_delete=PROTECT: the history must survive.
+            # Movements, loans and unserviceable records point at the item with PROTECT: the
+            # history must survive.
+            if not InventoryMovement.objects.filter(inventory_id=kwargs.get('pk')).exists():
+                logger.info(
+                    'warehouse.inventory.delete_blocked_by_loans',
+                    extra={'user_id': request.user.id, 'inventory_id': kwargs.get('pk')},
+                )
+                raise ItemHasLoans() from None
             logger.info(
                 'warehouse.inventory.delete_blocked',
                 extra={'user_id': request.user.id, 'inventory_id': kwargs.get('pk')},

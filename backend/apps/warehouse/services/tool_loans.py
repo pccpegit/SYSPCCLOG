@@ -22,6 +22,7 @@ Logs carry ids and counts only: never names, DNI or badge numbers.
 import datetime
 import hashlib
 import logging
+import re
 import uuid
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
@@ -45,7 +46,7 @@ from apps.warehouse.models.inventory import MAX_STOCK_QUANTITY
 from apps.warehouse.services import access, movements
 from apps.warehouse.services.availability import held_suffix
 from apps.warehouse.services.epp import requires_integer_quantity
-from apps.warehouse.services.personal_matching import normalize_name
+from apps.warehouse.services.personal_matching import document_q, normalize_name
 from apps.warehouse.services.scope import lock_stock_rows, lock_warehouse_shared
 from apps.warehouse.services.serial_numbers import SerializedItemSingleUnit
 
@@ -54,6 +55,8 @@ logger = logging.getLogger(__name__)
 _ZERO = Decimal('0')
 _ONE = Decimal('1')
 _STEP = Decimal('0.001')
+_ISO_DAY = re.compile(r'\d{4}-\d{2}-\d{2}', re.ASCII)
+_DOCUMENT_LIKE = re.compile(r'\d{4,}')     # a DNI or badge number inside a typed name
 _NOTE_LENGTH = ToolLoan._meta.get_field('note').max_length
 _NAME_LENGTH = ToolLoan._meta.get_field('worker_name').max_length
 _POSITION_LENGTH = ToolLoan._meta.get_field('worker_position').max_length
@@ -64,7 +67,7 @@ STATUS_CLOSED = 'closed'          # everything came back; a cancelled loan is no
 STATUS_CANCELLED = 'cancelled'
 STATUS_OVERDUE = 'overdue'
 STATUS_ALL = 'all'
-STATUS_FILTERS = (STATUS_OPEN, STATUS_CLOSED, STATUS_OVERDUE, STATUS_ALL)
+STATUS_FILTERS = (STATUS_OPEN, STATUS_CLOSED, STATUS_CANCELLED, STATUS_OVERDUE, STATUS_ALL)
 
 
 # ---------------------------------------------------------------------------
@@ -367,6 +370,11 @@ def _worker(personal_id, name: str, position: str) -> dict:
     key = normalize_name(name)[:_KEY_LENGTH]
     if not key:         # only punctuation
         raise WorkerRequired('Escriba el nombre del trabajador.')
+    # Same rule as the screen: a name has letters and no run of digits (never store documents).
+    if not any(char.isalpha() for char in name) or _DOCUMENT_LIKE.search(name):
+        raise InvalidValue(
+            {'worker_name': 'Escriba el nombre del trabajador, no su DNI ni su fotocheck.'}
+        )
     return {'personal_id': None, 'worker_name': name, 'worker_position': position, 'worker_key': key}
 
 
@@ -742,12 +750,25 @@ def visible_loans(user, warehouse: Warehouse | None = None):
     return _in_scope(_loan_rows(), user, warehouse).order_by('-loan_date', '-pk')
 
 
+def prefetch_returns(queryset):
+    """``loan.returns.all()`` ready to serialize, in one query for all the loans."""
+    returns = ToolReturn.objects.select_related('received_by').order_by('pk')
+    return queryset.prefetch_related(Prefetch('returns', queryset=returns))
+
+
+def wants_returns(params) -> bool:
+    """``with_returns`` of the list: absent or ``false`` / ``true``; anything else is a 400."""
+    value = params.get('with_returns')
+    if value is None or value == 'false':
+        return False
+    if value == 'true':
+        return True
+    raise InvalidValue({'with_returns': 'Valor no válido. Use true o false.'})
+
+
 def get_loan(user, loan_id) -> ToolLoan:
     """One loan with its returns (``loan.returns.all()``); :class:`LoanNotFound` out of scope."""
-    returns = ToolReturn.objects.select_related('received_by').order_by('pk')
-    loan = visible_loans(user).prefetch_related(Prefetch('returns', queryset=returns)).filter(
-        pk=loan_id,
-    ).first()
+    loan = prefetch_returns(visible_loans(user)).filter(pk=loan_id).first()
     if loan is None:
         raise LoanNotFound()
     return loan
@@ -760,11 +781,28 @@ def _number(value, field_name: str) -> int:
     return int(text)
 
 
+def _day_param(params, name: str) -> datetime.date | None:
+    """A strict ``AAAA-MM-DD`` filter; empty or absent = no filter."""
+    text = params.get(name)
+    if not text:
+        return None
+    if _ISO_DAY.fullmatch(text):
+        try:
+            return datetime.date.fromisoformat(text)
+        except ValueError:      # 2026-02-30
+            pass
+    raise InvalidValue({name: 'Escriba una fecha válida con el formato AAAA-MM-DD.'})
+
+
 def filter_loans(queryset, params, *, on: datetime.date | None = None):
     """
-    Filters of the list. ``params`` is any mapping with ``.get``: ``status`` (open / closed /
-    overdue / all, default all), ``kind``, ``personal``, ``worker_key``, ``inventory``,
-    ``date`` (lent or returned that day, cancelled ones left out) and ``search``.
+    Filters of the list (all optional, combined with AND). ``params`` is any mapping with ``.get``:
+
+    - ``status``: open / closed (cancelled ones left out) / cancelled / overdue / all (default).
+    - ``kind``, ``personal``, ``worker_key``, ``inventory``.
+    - ``date``: lent or returned that day, cancelled ones left out.
+    - ``date_from`` / ``date_to``: range of ``loan_date``, both inclusive.
+    - ``search``: worker name, product code, description or serial number.
     """
     on = on or today()
     state = params.get('status') or STATUS_ALL
@@ -776,6 +814,8 @@ def filter_loans(queryset, params, *, on: datetime.date | None = None):
         queryset = queryset.filter(closed_at__isnull=True, due_date__lt=on)
     elif state == STATUS_CLOSED:
         queryset = queryset.filter(closed_at__isnull=False, cancelled_at__isnull=True)
+    elif state == STATUS_CANCELLED:
+        queryset = queryset.filter(cancelled_at__isnull=False)
 
     if params.get('kind'):
         if params.get('kind') not in ToolLoanKindChoices.values:
@@ -795,11 +835,22 @@ def filter_loans(queryset, params, *, on: datetime.date | None = None):
         try:
             day = datetime.date.fromisoformat(str(params.get('date')))
         except ValueError:
-            raise InvalidValue({'date': 'Use el formato AAAA-MM-DD.'}) from None
+            raise InvalidValue(
+                {'date': 'Escriba una fecha válida con el formato AAAA-MM-DD.'}
+            ) from None
         returned = ToolReturn.objects.filter(loan_id=OuterRef('pk'), returned_on=day)
         queryset = queryset.filter(
             Q(loan_date=day) | Q(Exists(returned)), cancelled_at__isnull=True,
         )
+    date_from, date_to = _day_param(params, 'date_from'), _day_param(params, 'date_to')
+    if date_from and date_to and date_from > date_to:
+        raise InvalidValue({
+            'date_to': 'La fecha inicial no puede ser posterior a la final.',
+        })
+    if date_from:
+        queryset = queryset.filter(loan_date__gte=date_from)
+    if date_to:
+        queryset = queryset.filter(loan_date__lte=date_to)
     if search:
         queryset = queryset.filter(
             Q(worker_name__icontains=search)
@@ -816,7 +867,8 @@ def workers_queryset(
 ):
     """
     One row per ``worker_key`` with open loans, by name. A ``values()`` queryset: paginate it
-    and pass the page to :func:`worker_rows`.
+    and pass the page to :func:`worker_rows`. ``search`` matches the name, or the whole DNI or
+    badge number of a registered worker among those loans (:func:`document_q`).
     """
     on = on or today()
     loans = _in_scope(ToolLoan.objects.all(), user, warehouse).filter(closed_at__isnull=True)
@@ -826,7 +878,11 @@ def workers_queryset(
     elif search:
         # The search picks the workers; each one is then counted with everything he holds, also
         # the loans typed with another spelling.
-        matching = loans.filter(worker_name__icontains=search).values('worker_key')
+        # A document only narrows the loans already in scope: it reveals nobody else.
+        by_document = Personal.objects.filter(document_q(search)).values('pk')
+        matching = loans.filter(
+            Q(worker_name__icontains=search) | Q(personal_id__in=by_document),
+        ).values('worker_key')
         loans = loans.filter(worker_key__in=matching)
     # The name shown is the one of the latest loan (see ``worker_rows``), so it is also the one to
     # sort by: the greatest "zero-padded id + name" of the group is that loan.

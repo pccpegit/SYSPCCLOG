@@ -5,6 +5,11 @@ import { inputCls } from './uiStyles';
 
 const MAX_VISIBLE = 40;
 
+/** Con existencias pero todo prestado o inoperativo no es «Sin stock» (SYSPCC-051). */
+const emptyLabel = (item) => (
+  Number(item.scope_stock ?? 0) > 0 && availableStock(item) <= 0 ? 'Sin disponible' : 'Sin stock'
+);
+
 /**
  * Combobox accesible para elegir un ítem del catálogo (búsqueda por código o
  * descripción). Patrón ARIA 1.2: input `role="combobox"` + listbox, flechas,
@@ -168,7 +173,7 @@ export default function ItemCombobox({
                   </span>
                 </span>
                 <span className={`shrink-0 text-xs font-medium tabular-nums ${stock > 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}`}>
-                  {stock > 0 ? `${formatQty(stock)} ${item.unit ?? ''}` : 'Sin stock'}
+                  {stock > 0 ? `${formatQty(stock)} ${item.unit ?? ''}` : emptyLabel(item)}
                 </span>
               </li>
             );

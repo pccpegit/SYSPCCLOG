@@ -11,6 +11,7 @@ import Header from './Header';
 import RouteOutlet from './RouteOutlet';
 import { useTransferSummary } from '../../context/transferSummary';
 import TransferSummaryProvider from '../../context/TransferSummaryProvider';
+import LoanSummaryProvider from '../../context/LoanSummaryProvider';
 
 export default function WarehouseShell() {
   const { isAuthenticated, isLoading } = useAuth();
@@ -32,13 +33,15 @@ export default function WarehouseShell() {
   return (
     <ActiveWarehouseProvider>
       <TransferSummaryProvider>
-        <div className="flex min-h-screen bg-app">
-          <WarehouseSidebar isOpen={sidebarOpen} onClose={() => setSidebarOpen(false)} />
-          <div className="flex-1 lg:ml-[260px] flex flex-col min-h-screen min-w-0">
-            <WarehouseHeader onMenuClick={() => setSidebarOpen(true)} />
-            <ModuleContent />
+        <LoanSummaryProvider>
+          <div className="flex min-h-screen bg-app">
+            <WarehouseSidebar isOpen={sidebarOpen} onClose={() => setSidebarOpen(false)} />
+            <div className="flex-1 lg:ml-[260px] flex flex-col min-h-screen min-w-0">
+              <WarehouseHeader onMenuClick={() => setSidebarOpen(true)} />
+              <ModuleContent />
+            </div>
           </div>
-        </div>
+        </LoanSummaryProvider>
       </TransferSummaryProvider>
     </ActiveWarehouseProvider>
   );

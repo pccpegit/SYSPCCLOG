@@ -8,7 +8,6 @@ EPP delivery without seeing anything else.
 """
 import logging
 
-from django.db.models import Q
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status, viewsets
 from rest_framework.permissions import IsAuthenticated
@@ -18,29 +17,13 @@ from apps.core.models import Personal
 from apps.core.throttling import UserThrottle
 from apps.warehouse.permissions import CanLookupPersonal
 from apps.warehouse.query_guard import RejectNulQueryParamsMixin
-from apps.warehouse.services.personal_matching import normalize_name
+from apps.warehouse.services.personal_matching import document_q, normalize_name
 from apps.warehouse.throttling import WarehouseLookupThrottle
 
 logger = logging.getLogger(__name__)
 
 MIN_QUERY_LENGTH = 3
 MAX_RESULTS = 20
-# SYSPCC-052: a document is only found when it is typed whole (never by a part of it).
-MIN_DNI_LENGTH = 8
-MIN_BADGE_LENGTH = 4
-MAX_DOCUMENT_LENGTH = 20     # ``Personal.dni`` / ``numero_fotocheck``
-
-
-def _document_q(text: str) -> Q:
-    """Workers whose whole DNI or badge number is ``text``; nothing for a short or long text."""
-    query = Q(pk__in=[])
-    if len(text) > MAX_DOCUMENT_LENGTH or ' ' in text:
-        return query
-    if len(text) >= MIN_DNI_LENGTH:
-        query |= Q(dni__iexact=text)
-    if len(text) >= MIN_BADGE_LENGTH:
-        query |= Q(numero_fotocheck__iexact=text)
-    return query
 
 
 class PersonalLookupViewSet(RejectNulQueryParamsMixin, viewsets.ViewSet):
@@ -79,7 +62,7 @@ class PersonalLookupViewSet(RejectNulQueryParamsMixin, viewsets.ViewSet):
             .select_related('proyecto')
             .only('id', 'apellidos_nombres', 'puesto', 'proyecto__code')
         )
-        exact = list(rows.filter(_document_q(raw)))
+        exact = list(rows.filter(document_q(raw)))
         found = {person.pk: person for person in exact[:MAX_RESULTS]}
         for person in rows:
             if len(found) >= MAX_RESULTS:

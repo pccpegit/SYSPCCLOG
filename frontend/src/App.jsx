@@ -61,6 +61,7 @@ const ImportarPage               = lazy(() => import('./pages/almacen/ImportarPa
 const AlmacenesPage              = lazy(() => import('./pages/almacen/AlmacenesPage'));
 const TrasladosPage              = lazy(() => import('./pages/almacen/TrasladosPage'));
 const TrasladoDetallePage        = lazy(() => import('./pages/almacen/TrasladoDetallePage'));
+const PrestamosPage              = lazy(() => import('./pages/almacen/PrestamosPage'));
 const DashboardPage              = lazy(() => import('./pages/dashboard/DashboardPage'));
 const RequestCreatePage          = lazy(() => import('./pages/requests/RequestCreatePage'));
 const RequestListPage            = lazy(() => import('./pages/requests/RequestListPage'));
@@ -213,6 +214,7 @@ export default function App() {
             <Route path="pendientes"          element={<CentralOnly feature="RQ Pendientes" allowSiteConsult><PendientesPage /></CentralOnly>}    />
             <Route path="pendientes/:id/picking" element={<CentralOnly feature="Picking"><PickingPage /></CentralOnly>}    />
             <Route path="resumen"             element={<ResumenPage />}       />
+            <Route path="prestamos"           element={<PrestamosPage />}     />
             <Route path="traslados"           element={<TrasladosPage />}     />
             <Route path="traslados/:id"       element={<TrasladoDetallePage />} />
             <Route

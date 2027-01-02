@@ -448,10 +448,13 @@ class InventoryViewSet(RejectNulQueryParamsMixin, WarehouseScopedMixin, viewsets
         qs = catalog_svc.apply_catalog_filters(qs, params, also_search=also_search)
         # Annotate the available stock at the database level for filtering
         qs = catalog_svc.annotate_available_stock(qs, self._stock_q())
-        return catalog_svc.apply_stock_filters(
+        qs = catalog_svc.apply_stock_filters(
             qs, params,
             central_q=central_pool_q('stocks__'), central_in_scope=self._central_in_scope(),
         )
+        # The aggregate above makes the query GROUP BY, and Django then drops ``Meta.ordering``:
+        # without an explicit order the pages of the list could repeat or skip items.
+        return qs.order_by('product_code', 'pk')
 
     # -- list with filters ---------------------------------------------------
 

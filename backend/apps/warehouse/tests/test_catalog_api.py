@@ -101,6 +101,17 @@ class TestCatalogFilters:
         assert self._codes(central_warehouse, search='PL-77') == ['EPP1']
         assert self._codes(central_warehouse, search='2.03') == ['EPP3']
 
+    def test_list_is_ordered_by_code_and_its_pages_do_not_overlap(self, central_warehouse):
+        # Created as EPP1, EPP2, TMT1, EPP3: the list follows the code, not the insertion order.
+        expected = ['EPP1', 'EPP2', 'EPP3', 'TMT1']
+        client = client_for(central_warehouse)
+        assert [r['product_code'] for r in client.get(BASE).data['results']] == expected
+        pages = [client.get(BASE, {'page': n, 'page_size': 2}).data['results'] for n in (1, 2)]
+        assert [r['product_code'] for page in pages for r in page] == expected
+        # Same order with the stock filters, which are the ones that aggregate.
+        in_stock = client.get(BASE, {'has_stock': 'true'}).data['results']
+        assert [r['product_code'] for r in in_stock] == ['EPP1', 'TMT1']
+
     def test_summary_new_counters(self, central_warehouse):
         data = client_for(central_warehouse).get(BASE + 'summary/').data
         assert data['pending_location_count'] == 2

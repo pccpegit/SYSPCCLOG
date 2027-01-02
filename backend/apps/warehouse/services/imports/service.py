@@ -24,6 +24,7 @@ from django.utils import timezone
 from apps.core.models import Personal, Project
 from apps.warehouse.models import InventoryImport, InventoryImportStatus
 from apps.warehouse.services.scope import resolve_legacy_warehouse
+from apps.warehouse.services.serial_numbers import SerializedItemSingleUnit
 from apps.warehouse.services.imports import applier, parser, planner
 from apps.warehouse.services.imports.errors import ImportConflict, ImportFileError, ImportNotConfirmable
 
@@ -267,6 +268,11 @@ def _confirm_locked(imp, user, expected_digest, project_map, destination_map, ac
         logger.warning('warehouse.import.conflict', extra={'import_id': str(imp.pk), 'user_id': user.id})
         raise ImportConflict(
             'import_conflict', 'Otra importación modificó los mismos datos. Vuelva a previsualizar el libro.',
+        ) from None
+    except SerializedItemSingleUnit as exc:
+        logger.warning('warehouse.import.serial_changed', extra={'import_id': str(imp.pk), 'user_id': user.id})
+        raise ImportConflict(
+            'plan_changed', f'{exc.detail} Vuelva a previsualizar el libro.',
         ) from None
     except ValueError:
         logger.warning('warehouse.import.stock_changed', extra={'import_id': str(imp.pk), 'user_id': user.id})

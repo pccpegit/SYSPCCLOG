@@ -112,9 +112,14 @@ def assign_legacy_site_warehouse(project_code: str, *, dry_run: bool = False) ->
             target.code, dry_run,
         )
         existing.quantity = total
+        # SYSPCC-051: what is lent or unserviceable moves with its units.
+        existing.loaned_quantity += row.loaned_quantity
+        existing.unserviceable_quantity += row.unserviceable_quantity
         existing.site_location = existing.site_location or row.site_location
         row.delete()
-        existing.save(update_fields=['quantity', 'site_location', 'last_updated'])
+        existing.save(update_fields=[
+            'quantity', 'loaned_quantity', 'unserviceable_quantity', 'site_location', 'last_updated',
+        ])
 
     # Dispatches first: their filter reads the vales that are re-pointed below.
     dispatches.update(origin_warehouse=target)

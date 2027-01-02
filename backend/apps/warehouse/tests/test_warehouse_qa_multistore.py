@@ -440,9 +440,16 @@ def test_a_failing_migration_stays_unapplied_and_leaves_the_data_untouched():
         from apps.warehouse.models import Inventory
 
         user = User.objects.create_user(username='mig', email='mig@test.com', password='TestPass2026!')
-        item = Inventory.objects.create(product_code='MIG-ERR', description='X', unit='EA')
+        # Rows written with the models of THAT schema: today's have columns added later.
+        old_apps = MigrationExecutor(connection).loader.project_state(before).apps
+        old_item = old_apps.get_model('warehouse', 'Inventory').objects.create(
+            product_code='MIG-ERR', description='X', unit='EA',
+        )
         for quantity in (2, 3):
-            InventoryStock.objects.create(inventory=item, warehouse_type='CENTRAL', quantity=quantity)
+            old_apps.get_model('warehouse', 'InventoryStock').objects.create(
+                inventory=old_item, warehouse_type='CENTRAL', quantity=quantity,
+            )
+        item = Inventory(pk=old_item.pk)
         old_pod_group(user, item, 1, warehouse='BODEGA')
         warehouses_before = list(Warehouse.objects.values_list('code', flat=True))
 

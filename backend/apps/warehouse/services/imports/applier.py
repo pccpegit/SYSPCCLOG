@@ -22,7 +22,7 @@ from decimal import Decimal
 from functools import cached_property
 
 from django.db import transaction
-from django.db.models import Sum
+from django.db.models import Q, Sum
 from django.utils import timezone
 
 from apps.warehouse.models import Inventory, InventoryMovement, InventoryStock, MovementGroup
@@ -30,6 +30,8 @@ from apps.warehouse.services.scope import (
     central_pool_q, legacy_stock_key, lock_stock_rows, resolve_legacy_warehouse,
 )
 from apps.warehouse.services import movements as movements_svc
+from apps.warehouse.services import serial_numbers
+from apps.warehouse.services.access import can_view_all
 from apps.warehouse.services.imports.planner import ACTION_CREATE, ACTION_SKIP, ACTION_UPDATE
 
 GROUP_NOTE = 'Importado desde libro de Excel'
@@ -43,6 +45,35 @@ def _chunks(values, size=CHUNK):
     values = list(values)
     for i in range(0, len(values), size):
         yield values[i:i + size]
+
+
+def _lock_items(plan) -> None:
+    """
+    SYSPCC-051: the existing items this import updates, and those with serial it moves, locked in
+    id order before any numbering or stock row (the order of ``services/serial_numbers.py``).
+    """
+    updated = [e.existing.pk for e in plan.catalog.values() if e.action == ACTION_UPDATE]
+    codes = {ln.code for group in plan.entry_groups for ln in group.lines}
+    codes.update(ln.code for ln in plan.initial_lines if not ln.already)
+    added = [
+        plan.catalog[code].existing.pk for code in codes
+        if code in plan.catalog and plan.catalog[code].existing is not None
+    ]
+    list(
+        Inventory.objects.select_for_update(no_key=True)
+        .filter(Q(pk__in=updated) | (Q(pk__in=added) & ~Q(serial_number='')))
+        .order_by('pk').values_list('pk', flat=True)
+    )
+
+
+def _refuse_fractional_equipment_exits(plan, ids) -> None:
+    """
+    SYSPCC-051: these exits do not go through ``register_exit_batch``. The planner already skips
+    them; this only catches a serial set between planning and writing (-> ``plan_changed``).
+    """
+    fractional = {ids[ln.code] for group in plan.exit_groups for ln in group.lines if ln.quantity % 1}
+    if fractional and Inventory.objects.filter(pk__in=fractional).exclude(serial_number='').exists():
+        raise ValueError('Un equipo con número de serie solo puede salir entero.')
 
 
 def _apply_catalog(plan, project_map) -> tuple[dict, int, int]:
@@ -63,7 +94,7 @@ def _apply_catalog(plan, project_map) -> tuple[dict, int, int]:
                 project_id=project_map.get(entry.project_key) if entry.project_key else None,
             ))
         elif entry.action == ACTION_UPDATE:
-            item = Inventory.objects.select_for_update().get(pk=entry.existing.pk)
+            item = Inventory.objects.select_for_update(no_key=True).get(pk=entry.existing.pk)
             for name, value in entry.changes.items():
                 if name == 'project_key':
                     project_id = project_map.get(value)
@@ -204,6 +235,15 @@ class _Writer:
     def apply_stock(self):
         """Lock the stock rows in ``inventory_id`` order and apply the net change of each item."""
         touched = sorted(self.delta)
+        # SYSPCC-051: an item with serial cannot end up with more than its single unit.
+        gaining = [inventory_id for inventory_id in touched if self.delta[inventory_id] > 0]
+        serialised = serial_numbers.lock_for_new_units(gaining)
+        if serialised:
+            serial_numbers.ensure_room_for(
+                {inventory_id: self.delta[inventory_id] for inventory_id in serialised},
+                show_figures=can_view_all(self.user),
+            )
+
         locked: dict[int, InventoryStock] = {}
         for chunk in _chunks(touched):
             locked.update(lock_stock_rows(self.warehouse_obj, chunk))
@@ -215,7 +255,8 @@ class _Writer:
             row = locked.get(inventory_id)
             current = row.quantity if row is not None else ZERO
             new_quantity = current + change
-            if new_quantity < 0:
+            held = current - row.available_quantity if row is not None else ZERO     # SYSPCC-051
+            if new_quantity < held:
                 raise ValueError('El stock de al menos un ítem quedaría negativo.')
             if row is None:
                 to_create.append(InventoryStock(
@@ -242,7 +283,9 @@ def apply_plan(plan, import_obj, user, *, project_map=None, destination_map=None
     destination_map = destination_map or {}
 
     with transaction.atomic():
+        _lock_items(plan)
         ids, created, updated = _apply_catalog(plan, project_map)
+        _refuse_fractional_equipment_exits(plan, ids)
 
         writer = _Writer(plan, import_obj, user, ids)
         initial = [ln for ln in plan.initial_lines if not ln.already]

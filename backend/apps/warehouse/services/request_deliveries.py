@@ -11,6 +11,7 @@ from django.db.models import F, Sum
 from apps.core.enums import RQFlowChoices, TransferStatusChoices, WarehouseKindChoices
 from apps.warehouse.models import InventoryStock, Warehouse, WarehouseTransfer
 from apps.warehouse.serializers_warehouses import warehouse_ref
+from apps.warehouse.services.availability import available_sum
 from apps.warehouse.services.scope import lock_warehouse_shared, stock_rows_q
 
 CONSUMPTION = 'CONSUMPTION'
@@ -68,7 +69,7 @@ def delivery_destination_data(request) -> dict:
 
 def project_stock(project_id, inventory_ids):
     """
-    ``{inventory_id: Decimal}`` held by the warehouse of the project (items without stock are
+    ``{inventory_id: Decimal}`` AVAILABLE in the warehouse of the project (items without stock are
     absent), or ``None`` when the project has no active warehouse. Informative only.
     """
     store = _project_store(project_id)
@@ -77,7 +78,7 @@ def project_stock(project_id, inventory_ids):
     rows = (
         InventoryStock.objects
         .filter(stock_rows_q([store]), inventory_id__in=list(inventory_ids))
-        .order_by().values('inventory_id').annotate(total=Sum('quantity'))
+        .order_by().values('inventory_id').annotate(total=available_sum())
     )
     return {row['inventory_id']: row['total'] or Decimal('0') for row in rows}
 

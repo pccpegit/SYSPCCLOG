@@ -26,7 +26,7 @@ import { Banner, Card, ErrorBlock, Field, FocusHeading, LoadingBlock, PageHeader
 import { btnPrimary, btnSecondary, inputCls } from '../../components/almacen/uiStyles';
 import { EXIT_MODES } from '../../data/almacenConstants';
 import {
-  compact, countErrors, describeExitError, formatISODate, formatQty, localISODate, nextLineId, scopeStock,
+  compact, countErrors, describeExitError, formatISODate, formatQty, localISODate, nextLineId, availableStock, exitLineErrors,
   stockShortageMessage, validateMovementDate, validateQuantity,
 } from '../../utils/almacen';
 import { warehouseErrorCode } from '../../utils/warehouseErrors';
@@ -236,7 +236,7 @@ function SalidaForm() {
     const item = itemById(line.inventory);
     if (!item || !(Number(line.quantity) > 0)) return '';
     const requested = requestedByItem[line.inventory];
-    const available = scopeStock(item);
+    const available = availableStock(item);
     return requested > available ? stockShortageMessage(item.product_code, available, requested) : '';
   };
   const hasShortage = lines.some((l) => shortage(l));
@@ -341,7 +341,13 @@ function SalidaForm() {
       // Además del aviso pasajero, queda un mensaje fijo junto a los botones hasta el próximo intento.
       const failure = describeExitError(err);
       // Los errores de almacén del contrato mandan sobre el texto genérico del egreso.
-      const message = warehouseErrorCode(err) ? describe(err, failure.message) : failure.message;
+      const rejected = exitLineErrors(err, lines);
+      if (Object.keys(rejected.byLine).length) {
+        setErrors({ lines: rejected.byLine });
+        focusFirstInvalid();
+      }
+      const message = rejected.message
+        || (warehouseErrorCode(err) ? describe(err, failure.message) : failure.message);
       setSubmitError(message);
       setDuplicateExit(failure.duplicate);
       showToast({ type: 'error', message, duration: 8000 });
@@ -677,7 +683,7 @@ function SalidaForm() {
                 const item = itemById(line.inventory);
                 const lineErr = errors.lines?.[line.id] ?? {};
                 const short = shortage(line);
-                const available = item ? scopeStock(item) : 0;
+                const available = item ? availableStock(item) : 0;
                 return (
                   <li key={line.id} className="rounded-xl border border-gray-100 bg-gray-50 p-4">
                     <div role="group" aria-label={`Ítem ${idx + 1}`} className="flex gap-3 items-start">
@@ -687,7 +693,7 @@ function SalidaForm() {
                             items={catalog.items}
                             value={line.inventory}
                             requireStock
-                            getStock={scopeStock}
+                            getStock={availableStock}
                             siteLocation={!isCentral}
                             onChange={(v) => updateLine(line.id, 'inventory', v)}
                           />

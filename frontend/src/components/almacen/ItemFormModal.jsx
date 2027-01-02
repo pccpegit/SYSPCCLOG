@@ -4,7 +4,8 @@ import HRDialog from '../rrhh/HRDialog';
 import { createInventoryItem, getLocationLayout, patchInventoryItem } from '../../api/almacen';
 import { useToast } from '../../context/useToast';
 import useFocusFirstInvalid from '../../hooks/useFocusFirstInvalid';
-import { extractFieldErrors } from '../../utils/apiErrors';
+import useSerialDuplicate from '../../hooks/useSerialDuplicate';
+import { extractCodedDetail, extractFieldErrors } from '../../utils/apiErrors';
 import { FLOOR_OPTIONS, ITEM_TYPES } from '../../data/almacenConstants';
 import { ASSIGN_LOCATION_PERMISSION_TEXT } from '../../data/almacenRoles';
 import { floorLabel } from '../../utils/almacen';
@@ -15,10 +16,11 @@ import { Banner, Field } from './ui';
 import { btnPrimary, btnSecondary, inputCls } from './uiStyles';
 
 const REQUIRED_MESSAGE = 'Este campo es obligatorio.';
+const SERIALIZED_MESSAGE = 'Un ítem con serie es un solo equipo: solo puede tener 1 unidad.';
 
 const blankForm = {
   product_code: '', description: '', item_type: 'EPP', unit: '', category: 'EPP',
-  brand: '', model_name: '', size: '', min_stock: '0', floor: '', location: '',
+  brand: '', model_name: '', serial_number: '', size: '', min_stock: '0', floor: '', location: '',
   order_number: '', purchase_order_ref: '', packing_list: '', observation: '',
 };
 
@@ -32,6 +34,7 @@ function formFromItem(item) {
     category: item.category ?? '',
     brand: item.brand ?? '',
     model_name: item.model_name ?? '',
+    serial_number: item.serial_number ?? '',
     size: item.size ?? '',
     min_stock: String(item.min_stock ?? 0),
     floor: item.floor ? String(item.floor) : '',
@@ -66,6 +69,7 @@ export default function ItemFormModal({ item = null, categories = [], canAssignL
   const [saving, setSaving] = useState(false);
   const inFlight = useRef(false);
   const { formRef, focusFirstInvalid } = useFocusFirstInvalid();
+  const duplicate = useSerialDuplicate(form.serial_number, item?.id);
 
   useEffect(() => {
     // Read-only storage needs no layout: skip the request (and its error banner).
@@ -124,6 +128,7 @@ export default function ItemFormModal({ item = null, categories = [], canAssignL
       category: form.category.trim(),
       brand: form.brand.trim(),
       model_name: form.model_name.trim(),
+      serial_number: form.serial_number.trim(),
       size: form.size.trim(),
       // El stock mínimo es del catálogo del Central: sin permiso no se envía (403).
       ...(canManageCatalog && { min_stock: Number(form.min_stock) }),
@@ -149,6 +154,10 @@ export default function ItemFormModal({ item = null, categories = [], canAssignL
       onSaved(data);
     } catch (err) {
       const fieldErrors = extractFieldErrors(err);
+      // 409: the serial would make a unique unit out of an item holding more than one.
+      if (err?.response?.status === 409 && err.response.data?.code === 'SERIALIZED_ITEM_SINGLE_UNIT') {
+        fieldErrors.serial_number = extractCodedDetail(err, SERIALIZED_MESSAGE);
+      }
       const known = Object.keys(blankForm);
       const mapped = Object.fromEntries(Object.entries(fieldErrors).filter(([k]) => known.includes(k)));
       if (Object.keys(mapped).length) {
@@ -229,6 +238,21 @@ export default function ItemFormModal({ item = null, categories = [], canAssignL
               <input type="number" min="0" step="any" value={form.min_stock} onChange={set('min_stock')} className={inputCls(!!errors.min_stock)} />
             </Field>
           )}
+        </div>
+
+        <div>
+          <Field label="N° de serie" extraDescribedBy={duplicate ? 'item-serial-duplicate' : undefined} error={errors.serial_number} hint="Opcional. Con serie, el ítem es un solo equipo y admite 1 unidad. Registre cada equipo como un ítem aparte.">
+            <input value={form.serial_number} onChange={set('serial_number')} maxLength={100} autoComplete="off" autoCapitalize="off" spellCheck={false} className={inputCls(!!errors.serial_number)} />
+          </Field>
+          {/* Always mounted so that the notice is announced; it never blocks saving. */}
+          <div id="item-serial-duplicate" aria-live="polite" aria-atomic="true">
+            {duplicate && (
+              <Banner tone="amber" className="mt-2 break-words">
+                Esta serie ya figura en otro ítem: {duplicate.item.product_code} — {duplicate.item.description}
+                {duplicate.more > 0 && ` (y ${duplicate.more} más)`}. Si es otro equipo (otra marca o modelo), puede guardar igual.
+              </Banner>
+            )}
+          </div>
         </div>
 
         <fieldset className="space-y-3 rounded-xl border border-gray-200 p-4">

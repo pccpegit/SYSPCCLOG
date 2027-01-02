@@ -70,6 +70,30 @@ describe('TransferenciaPage', () => {
     expect(screen.getByRole('link', { name: 'Inventario' })).toHaveAttribute('href', '/almacen/inventario');
   });
 
+  it('el límite es lo disponible, no las existencias (SYSPCC-051)', async () => {
+    api.getInventory.mockResolvedValue({ data: [{ ...ITEMS[0], available_stock: '1.000' }] });
+    const user = userEvent.setup();
+    renderWithProviders(<TransferenciaPage />);
+    await ready();
+    await fillLine(user, '2');
+    expect(await screen.findByText('Stock insuficiente para EPP000001. Disponible: 1, solicitado: 2.')).toBeInTheDocument();
+  });
+
+  it('muestra junto a la cantidad el error de línea del servidor (SYSPCC-051)', async () => {
+    const reason = 'La cantidad debe ser un número entero.';
+    api.registerExitBatch.mockRejectedValue({
+      response: { status: 400, data: { error: true, status_code: 400, detail: { items: [{ quantity: [reason] }] } } },
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<TransferenciaPage />);
+    await ready();
+    await user.selectOptions(screen.getByLabelText(/piso de origen/i), '2do piso');
+    await user.selectOptions(screen.getByLabelText(/piso de destino/i), '1er piso');
+    await fillLine(user, '1');
+    await user.click(screen.getByRole('button', { name: /registrar transferencia/i }));
+    await waitFor(() => expect(screen.getByLabelText(/^cantidad/i)).toHaveAccessibleDescription(reason));
+  });
+
   it('no deja transferir más que el stock disponible', async () => {
     const user = userEvent.setup();
     renderWithProviders(<TransferenciaPage />);
@@ -92,5 +116,16 @@ describe('TransferenciaPage', () => {
     await fillLine(user, '2');
     await user.click(screen.getByRole('button', { name: /registrar transferencia/i }));
     expect(await screen.findByRole('alert')).toHaveTextContent(/stock insuficiente/i);
+  });
+});
+
+describe('TransferenciaPage — todo retenido (SYSPCC-051, QA)', () => {
+  it('no deja elegir un ítem sin disponible aunque tenga existencias', async () => {
+    api.getInventory.mockResolvedValue({ data: [{ ...ITEMS[0], available_stock: '0.000' }] });
+    const user = userEvent.setup();
+    renderWithProviders(<TransferenciaPage />);
+    await ready();
+    await user.click(screen.getByRole('combobox', { name: /ítem 1/i }));
+    expect(await screen.findByRole('option', { name: /casco blanco/i })).toHaveAttribute('aria-disabled', 'true');
   });
 });

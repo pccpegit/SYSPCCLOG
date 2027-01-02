@@ -20,10 +20,11 @@ import logging
 import unicodedata
 from decimal import Decimal
 
-from django.db.models import Case, DecimalField, IntegerField, Q, Sum, Value, When
+from django.db.models import Case, DecimalField, IntegerField, Q, Value, When
 from django.db.models.functions import Coalesce
 
 from apps.warehouse.models import Inventory, InventoryStock
+from apps.warehouse.services.availability import available_sum
 from apps.warehouse.services.scope import central_pool_q
 
 logger = logging.getLogger(__name__)
@@ -161,7 +162,7 @@ def search_catalog(raw_term):
         queryset
         .annotate(
             available=Coalesce(
-                Sum('stocks__quantity', filter=central_pool_q('stocks__')),
+                available_sum(central_pool_q('stocks__'), prefix='stocks__'),
                 _ZERO,
                 output_field=_QUANTITY,
             ),
@@ -179,7 +180,8 @@ def search_catalog(raw_term):
 
 def central_pool_available(inventory_ids) -> dict:
     """
-    {inventory_id: Decimal} with the CENTRAL pool quantity of each product.
+    {inventory_id: Decimal} with the AVAILABLE quantity of each product in the CENTRAL pool
+    (SYSPCC-051: lent and unserviceable units are not offered).
     Products without stock rows are simply absent (callers default to 0).
     """
     ids = {i for i in inventory_ids if i}
@@ -189,6 +191,6 @@ def central_pool_available(inventory_ids) -> dict:
         InventoryStock.objects
         .filter(central_pool_q(), inventory_id__in=ids)
         .values('inventory_id')
-        .annotate(total=Sum('quantity'))
+        .annotate(total=available_sum())
     )
     return {row['inventory_id']: row['total'] or Decimal('0') for row in rows}

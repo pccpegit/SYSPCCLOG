@@ -222,6 +222,25 @@ describe('enviar', () => {
     expect(api.createTransfer).not.toHaveBeenCalled();
   });
 
+  it('un ítem sin disponible no se puede elegir para enviar (SYSPCC-051)', async () => {
+    api.getInventory.mockResolvedValue({ data: [{ ...ITEMS[0], available_stock: '0.000' }] });
+    const user = view();
+    await screen.findByRole('button', { name: 'Revisar y enviar' });
+    await user.click(screen.getByRole('combobox', { name: /^ítem/i }));
+    expect(screen.getByRole('option', { name: /casco blanco/i })).toHaveAttribute('aria-disabled', 'true');
+  });
+
+  it('limita por available_stock aunque las existencias alcancen (SYSPCC-051)', async () => {
+    api.getInventory.mockResolvedValue({ data: [{ ...ITEMS[0], available_stock: '2.000' }] });
+    const user = view();
+    await fill(user, { quantity: '3' });
+    expect(screen.getByLabelText(/cantidad/i)).toHaveAccessibleDescription(/Disponible: 2 UND/);
+    await user.click(submit());
+    expect(screen.getByText('Stock insuficiente para EPP-001. Disponible: 2, solicitado: 3.')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(api.createTransfer).not.toHaveBeenCalled();
+  });
+
   it('no acepta el mismo ítem en dos líneas', async () => {
     const user = view();
     await fill(user);

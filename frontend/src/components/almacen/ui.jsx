@@ -120,12 +120,14 @@ export function EmptyBlock({ icon, title, hint, children }) {
  * los controles que no son etiquetables (p. ej. el valor elegido de
  * `WorkerCombobox`, que usa `aria-labelledby`).
  */
-export function Field({ label, id, required = false, error, hint, className = '', children }) {
+export function Field({
+  label, id, required = false, error, hint, extraDescribedBy, className = '', children,
+}) {
   const autoId = useId();
   const fieldId = id ?? autoId;
   const hintId = `${fieldId}-hint`;
   const errorId = `${fieldId}-error`;
-  const describedBy = [error ? errorId : null, hint ? hintId : null].filter(Boolean).join(' ') || undefined;
+  const describedBy = [error ? errorId : null, hint ? hintId : null, extraDescribedBy].filter(Boolean).join(' ') || undefined;
 
   const control = Children.count(children) === 1 && isValidElement(children)
     ? cloneElement(children, {

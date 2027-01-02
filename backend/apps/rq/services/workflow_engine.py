@@ -1024,6 +1024,22 @@ class WorkflowEngine:
         return lines, unlinked
 
     @staticmethod
+    def _split_by_serial_room(lines):
+        """
+        (fitting, left_out) of the receivable lines (SYSPCC-051): an item with serial holds one
+        unit, and one line that does not fit would make the whole entry batch fail. Must run
+        inside a transaction: the item rows stay locked, so the answer holds until the entry.
+        """
+        from apps.warehouse.services import serial_numbers
+
+        serialised = serial_numbers.lock_for_new_units([inv.pk for _item, inv in lines])
+        no_room = serial_numbers.positions_without_room(
+            [(inv.pk, item.quantity) for item, inv in lines], serialised,
+        )
+        fitting = [line for position, line in enumerate(lines) if position not in no_room]
+        return fitting, [lines[position][0] for position in sorted(no_room)]
+
+    @staticmethod
     def _entry_items_data(lines):
         return [
             {'inventory_id': inv.pk, 'quantity': item.quantity, 'line': number}
@@ -1072,19 +1088,26 @@ class WorkflowEngine:
         2. Creates a formal WarehouseReceipt linked to the group and the RQ.
         3. Creates WarehouseReceiptItem for each line that actually entered the pool (purchase
            supply_source and confirmed link), linked to its purchase-order line.
+        A line of an item with serial that does not fit its single unit is left out (no entry,
+        no receipt row) and reported in the request's history; the other lines enter as usual.
         Best-effort: inventory and document errors never fail the workflow transition. The
         work runs in a savepoint so a database error cannot poison the transition's atomic().
         """
         from apps.warehouse.services.movements import register_entry_batch
-        from apps.warehouse.services.rq_fulfillment import record_unlinked_lines
+        from apps.warehouse.services.rq_fulfillment import (
+            record_serialised_lines,
+            record_unlinked_lines,
+        )
         from apps.warehouse.services.scope import get_central_warehouse
         from apps.warehouse.models import WarehouseReceipt, WarehouseReceiptItem
 
+        left_out = []
         try:
             lines, unlinked = self._receivable_lines()
             # Visible, outside the ingress savepoint: logistics must confirm the link BEFORE RECEIVED.
             record_unlinked_lines(self.request, self.user, unlinked, event='ingresar')
             with transaction.atomic():
+                lines, left_out = self._split_by_serial_room(lines)
                 items_data = self._entry_items_data(lines)
                 if not items_data:
                     logger.info(
@@ -1144,6 +1167,9 @@ class WorkflowEngine:
                 )
         except Exception as exc:
             logger.warning('Inventory entry batch failed for %s: %s', self.request.rq_number, exc)
+        finally:
+            # Outside the ingress savepoint: the notice survives a failure of the batch.
+            record_serialised_lines(self.request, self.user, left_out)
 
     def _on_dispatched(
         self,

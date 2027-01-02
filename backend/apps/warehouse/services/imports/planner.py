@@ -38,10 +38,11 @@ from apps.warehouse.models import (
     MovementGroup,
     Warehouse,
 )
+from apps.warehouse.services.availability import held_text
 from apps.warehouse.services.scope import central_pool_q, find_legacy_warehouse
 from apps.warehouse.services.warehouse_labels import ALL_WAREHOUSES_LABEL
 from apps.warehouse.models.inventory import MAX_STOCK_QUANTITY
-from apps.warehouse.services import catalog, locations
+from apps.warehouse.services import catalog, locations, serial_numbers
 from apps.warehouse.services.epp import requires_integer_quantity
 from apps.warehouse.services.imports import parser, validators
 from apps.warehouse.services.imports.problems import (
@@ -573,6 +574,13 @@ class _Planner:
                 self.add('CANTIDAD_INVALIDA', sheet, row)
                 self.skipped[kind] += 1
                 continue
+            if (
+                kind == KIND_EXIT and entry.existing is not None and entry.existing.serial_number
+                and data['quantity'] % 1
+            ):
+                self.add('SERIE_SALIDA_FRACCIONADA', sheet, row, code=code)
+                self.skipped[kind] += 1
+                continue
             when = data['date']
             no_destination = False
             if when is None:
@@ -821,12 +829,16 @@ class _Planner:
         plan = self.plan
         ids = [e.existing.pk for e in plan.catalog.values() if e.existing is not None]
         db_stock: dict = {}
+        held: dict = {}     # SYSPCC-051: inventory id -> (lent, unserviceable)
         for chunk in _chunks(ids):
             # Only the Central can be imported (``service.SUPPORTED_WAREHOUSES``).
-            for inv_id, qty in InventoryStock.objects.filter(
+            for inv_id, qty, loaned, broken in InventoryStock.objects.filter(
                 central_pool_q(), inventory_id__in=chunk,
-            ).values_list('inventory_id', 'quantity'):
+            ).values_list('inventory_id', 'quantity', 'loaned_quantity', 'unserviceable_quantity'):
                 db_stock[inv_id] = db_stock.get(inv_id, ZERO) + qty
+                if loaned or broken:
+                    before = held.get(inv_id, (ZERO, ZERO))
+                    held[inv_id] = (before[0] + loaned, before[1] + broken)
 
         delta: dict = defaultdict(lambda: ZERO)
         touched: set = set()
@@ -843,6 +855,15 @@ class _Planner:
                 delta[ln.code] -= ln.quantity
                 touched.add(ln.code)
 
+        # SYSPCC-051: units of the items with serial, over every warehouse and transfer.
+        serialised = [
+            e.existing.pk for e in plan.catalog.values()
+            if e.existing is not None and e.existing.serial_number
+        ]
+        units: dict = {}
+        for chunk in _chunks(serialised):
+            units.update(serial_numbers.units_of(chunk))
+
         stats = plan.stats
         stats.update(projected_total=ZERO, mismatched_items=0, negative_items=0)
         sheet_total = None
@@ -853,11 +874,25 @@ class _Planner:
             entry.db_stock = base
             entry.projected = base + delta.get(code, ZERO)
             stats['projected_total'] += entry.projected
-            if entry.projected < 0:
+            # The exits of the workbook cannot take what is lent or unserviceable.
+            loaned, broken = held.get(entry.existing.pk, (ZERO, ZERO)) if entry.existing is not None else (ZERO, ZERO)
+            usable = entry.projected - loaned - broken
+            if usable < 0:
                 stats['negative_items'] += 1
-                self.add('STOCK_NEGATIVO', entry.sheet, entry.row, code=code, quantity=_fmt_qty(entry.projected))
+                note = held_text(loaned, broken)
+                self.add(
+                    'STOCK_NEGATIVO', entry.sheet, entry.row, code=code, quantity=_fmt_qty(usable),
+                    qualifier=' disponible' if note else '',
+                    held=f' ({note})' if note else '',
+                )
             elif entry.projected > MAX_STOCK_QUANTITY:
                 self.add('STOCK_EXCEDIDO', entry.sheet, entry.row, code=code, quantity=_fmt_qty(entry.projected))
+            added = delta.get(code, ZERO)
+            if added > 0 and entry.existing is not None and entry.existing.pk in units:
+                total = sum(units[entry.existing.pk], ZERO)
+                if serial_numbers.exceeds_single_unit(total, added):
+                    # No figures: the total covers warehouses the importer may not read.
+                    self.add('SERIE_MAS_DE_UNA_UNIDAD', entry.sheet, entry.row, code=code)
             info = self.summary.get(code)
             if info is not None and info.stock is not None:
                 entry.sheet_stock = info.stock

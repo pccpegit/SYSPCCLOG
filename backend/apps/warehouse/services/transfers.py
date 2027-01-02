@@ -32,6 +32,7 @@ from apps.core.enums import (
 )
 from apps.warehouse.models import Warehouse, WarehouseTransfer, WarehouseTransferItem
 from apps.warehouse.services import access, movements
+from apps.warehouse.services.availability import held_suffix
 from apps.warehouse.services.scope import (
     get_central_warehouse,
     get_or_create_stock,
@@ -176,16 +177,16 @@ class InsufficientStock(_Conflict):
             {
                 'inventory': inventory.pk,
                 'product_code': inventory.product_code,
-                'available': f'{available:.3f}',
+                'available': f'{row.available_quantity:.3f}',
                 'requested': f'{requested:.3f}',
             }
-            for inventory, available, requested in shortages
+            for inventory, row, requested in shortages
         ]
         super().__init__(' '.join(
             f'Stock insuficiente para {inventory.product_code}. '
-            f'Disponible: {movements.format_quantity(available)}, '
+            f'Disponible: {movements.format_quantity(row.available_quantity)}{held_suffix(row)}, '
             f'solicitado: {movements.format_quantity(requested)}.'
-            for inventory, available, requested in shortages
+            for inventory, row, requested in shortages
         ))
 
 
@@ -318,6 +319,7 @@ def _entry(*, user, transfer, warehouse, lines: list, source_type: str, movement
             registered_by=user,
             movement_date=movement_date,
             from_transfer=True,
+            arriving_transfer_id=transfer.pk,
         )
     except ValueError as exc:       # the stock of the item would overflow its column
         raise StockLimitExceeded(str(exc)) from None
@@ -412,9 +414,9 @@ def create_transfer(
     if _recent_duplicate_exists(user, origin, destination, wanted):
         raise DuplicateTransfer()
     shortages = [
-        (inventory, stocks[pk].quantity, quantity)
+        (inventory, stocks[pk], quantity)
         for pk, (inventory, quantity) in sorted(wanted.items())
-        if stocks[pk].quantity < quantity
+        if stocks[pk].available_quantity < quantity
     ]
     if shortages:
         raise InsufficientStock(shortages)

@@ -2,7 +2,9 @@
 Loans of tools and equipment (SYSPCC-052). Every rule lives in ``services/tool_loans.py``.
 
     GET  tool-loans/                 filters: warehouse, status, kind, personal, worker_key,
-    GET  tool-loans/workers/         inventory, date, search
+                                     inventory, date, date_from, date_to, search;
+                                     with_returns=true adds the returns of each loan
+    GET  tool-loans/workers/         search: name, or a whole DNI / badge number
     GET  tool-loans/summary/         warehouse keepers (their warehouses) and Logistics (all)
     GET  tool-loans/{id}/
     POST tool-loans/                 only the keeper of that warehouse
@@ -11,6 +13,7 @@ Loans of tools and equipment (SYSPCC-052). Every rule lives in ``services/tool_l
 """
 import logging
 
+from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -74,10 +77,25 @@ class ToolLoanViewSet(RejectNulQueryParamsMixin, viewsets.GenericViewSet):
 
     @extend_schema(
         tags=['warehouse'], summary='Préstamos (dentro del alcance)',
-        parameters=_query(
-            'warehouse', 'status', 'kind', 'personal', 'worker_key', 'inventory', 'date', 'search',
-            'page', 'page_size',
-        ),
+        parameters=[
+            *_query(
+                'warehouse', 'kind', 'personal', 'worker_key', 'inventory', 'date', 'search',
+                'page', 'page_size',
+            ),
+            OpenApiParameter('status', str, required=False, enum=list(tool_loans.STATUS_FILTERS)),
+            OpenApiParameter(
+                'date_from', OpenApiTypes.DATE, required=False,
+                description='Préstamos con fecha de préstamo desde este día (AAAA-MM-DD, inclusive).',
+            ),
+            OpenApiParameter(
+                'date_to', OpenApiTypes.DATE, required=False,
+                description='Préstamos con fecha de préstamo hasta este día (AAAA-MM-DD, inclusive).',
+            ),
+            OpenApiParameter(
+                'with_returns', OpenApiTypes.BOOL, required=False,
+                description='true: cada préstamo incluye returns[], como en el detalle.',
+            ),
+        ],
         responses={200: dict, 400: dict, 403: dict, 404: dict},
     )
     def list(self, request):
@@ -86,8 +104,11 @@ class ToolLoanViewSet(RejectNulQueryParamsMixin, viewsets.GenericViewSet):
         queryset = tool_loans.filter_loans(
             tool_loans.visible_loans(request.user, self._selected_warehouse()), params,
         )
+        serialize = loan_data
+        if tool_loans.wants_returns(params):
+            queryset, serialize = tool_loans.prefetch_returns(queryset), loan_detail_data
         page = self.paginate_queryset(queryset)
-        return _no_store(self.get_paginated_response([loan_data(loan) for loan in page]))
+        return _no_store(self.get_paginated_response([serialize(loan) for loan in page]))
 
     @extend_schema(tags=['warehouse'], summary='Detalle de un préstamo con sus devoluciones', responses={200: dict, 404: dict})
     def retrieve(self, request, pk=None):
@@ -95,7 +116,14 @@ class ToolLoanViewSet(RejectNulQueryParamsMixin, viewsets.GenericViewSet):
 
     @extend_schema(
         tags=['warehouse'], summary='Trabajadores con préstamos vigentes',
-        parameters=_query('warehouse', 'search', 'page', 'page_size'), responses={200: dict},
+        parameters=[
+            *_query('warehouse', 'page', 'page_size'),
+            OpenApiParameter(
+                'search', str, required=False,
+                description='Parte del nombre, o el DNI o número de fotocheck completo.',
+            ),
+        ],
+        responses={200: dict},
     )
     @action(detail=False, methods=['get'])
     def workers(self, request):

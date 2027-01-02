@@ -272,3 +272,39 @@ export const cancelTransfer = (id, data) => client.post(`/warehouse/transfers/${
 /** `{ action: 'RETURN_TO_ORIGIN' | 'WRITE_OFF', note }`. */
 export const resolveTransferDifference = (id, data) =>
   client.post(`/warehouse/transfers/${id}/resolve-difference/`, data);
+
+// ── SYSPCC-051: loans of tools and equipment ─────────────────────────────────
+
+/**
+ * GET /warehouse/tool-loans/ — paginated. Params: `status` (open|closed|overdue|cancelled|all),
+ * `kind`, `personal`, `worker_key`, `inventory`, `date` (lent or returned that day),
+ * `date_from` / `date_to` (by `loan_date`), `with_returns` (each loan brings `returns[]`),
+ * `search`, `page`, `page_size`.
+ */
+export const getToolLoans = (params, warehouseId) =>
+  client.get('/warehouse/tool-loans/', { params: scoped(params, warehouseId) });
+
+/** GET /warehouse/tool-loans/{id}/ — the loan plus `returns[]`. */
+export const getToolLoan = (id) => client.get(`/warehouse/tool-loans/${id}/`);
+
+/**
+ * POST /warehouse/tool-loans/ — `{ personal | worker_name, worker_position?, kind?, loan_date?,
+ * due_date?, request_key, items: [{ inventory_id, quantity, note? }] }`.
+ */
+export const createToolLoans = (data, warehouseId) =>
+  client.post('/warehouse/tool-loans/', scoped(data, warehouseId));
+
+/** POST /warehouse/tool-loans/return/ — `{ returned_on?, items: [{ loan_id, quantity, condition?, note? }] }`. */
+export const returnToolLoans = (data, warehouseId) =>
+  client.post('/warehouse/tool-loans/return/', scoped(data, warehouseId));
+
+/** POST /warehouse/tool-loans/{id}/cancel/ — `{ reason }`. */
+export const cancelToolLoan = (id, data) => client.post(`/warehouse/tool-loans/${id}/cancel/`, data);
+
+/** GET /warehouse/tool-loans/workers/ — paginated `{ worker, open_loans, overdue_loans, oldest_loan_date }`. */
+export const getToolLoanWorkers = (params, warehouseId) =>
+  client.get('/warehouse/tool-loans/workers/', { params: scoped(params, warehouseId) });
+
+/** GET /warehouse/tool-loans/summary/ — `{ open, overdue, lent_today, returned_today, out_of_service_open }`. */
+export const getToolLoanSummary = (warehouseId) =>
+  get('/warehouse/tool-loans/summary/', undefined, warehouseId);

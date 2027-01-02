@@ -5,6 +5,8 @@ from datetime import timedelta
 from decimal import Decimal
 
 import pytest
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from rest_framework.test import APIClient
 
 from apps.core.enums import RoleChoices
@@ -235,6 +237,236 @@ class TestEndpoints:
     @pytest.mark.parametrize('url', [LOANS, WORKERS, SUMMARY])
     def test_nul_in_the_query_is_a_400(self, world, url):
         assert client_for(world.chief).get(url, {'search': 'a\x00'}).status_code == 400
+
+
+class TestListReturnsAndDateRange:
+    """SYSPCC-053: ``with_returns`` and ``date_from`` / ``date_to`` of the list."""
+
+    def _rows(self, user, **params):
+        response = client_for(user).get(LOANS, params)
+        assert response.status_code == 200, response.content
+        return response.json()['results']
+
+    def _ids(self, user, **params):
+        return [row['id'] for row in self._rows(user, **params)]
+
+    def test_returns_have_the_shape_of_the_detail(self, world):
+        lent = lend(world, (world.grinder, 3)).loans[0]
+        untouched = lend(world, (world.cable, 1)).loans[0]
+        give_back(world, (lent, 1))
+        give_back(world, (lent, 1, 'DAMAGED', 'Disco roto'))
+        client = client_for(world.central_keeper)
+
+        plain = self._rows(world.central_keeper)
+        assert self._rows(world.central_keeper, with_returns='false') == plain
+        assert all('returns' not in row for row in plain)
+
+        full = {row['id']: row for row in self._rows(world.central_keeper, with_returns='true')}
+        assert full[untouched.pk]['returns'] == []
+        assert full[lent.pk] == client.get(f'{LOANS}{lent.pk}/').json()
+        assert [r['condition'] for r in full[lent.pk]['returns']] == ['OK', 'DAMAGED']
+        assert [{k: v for k, v in full[row['id']].items() if k != 'returns'} for row in plain] == plain
+        assert_no_secrets(json.dumps(full, ensure_ascii=False))
+
+    def test_the_queries_do_not_grow_with_the_loans(self, world):
+        client = client_for(world.chief)
+
+        def lend_and_return():
+            loan = lend(world, (world.grinder, 2), worker_name='Perengano de Prueba').loans[0]
+            give_back(world, (loan, 1))
+
+        def measure():
+            with CaptureQueriesContext(connection) as captured:
+                response = client.get(LOANS, {'with_returns': 'true', 'page_size': 100})
+            assert response.status_code == 200, response.content
+            return len(captured)
+
+        lend_and_return()
+        one = measure()
+        for number in range(4):
+            loan = lend(world, (world.grinder, 2), worker_name=f'Obrero Prueba {number}').loans[0]
+            give_back(world, (loan, 1))
+            give_back(world, (loan, 1, 'LOST', 'No aparece'))
+        assert measure() == one
+
+    @pytest.mark.parametrize('value', ['1', 'TRUE', 'yes', 'si', ''])
+    def test_another_value_of_with_returns_is_a_400(self, world, value):
+        response = client_for(world.chief).get(LOANS, {'with_returns': value})
+        assert_field_error(response, 'with_returns')
+        assert response.json()['detail']['with_returns'] == ['Valor no válido. Use true o false.']
+
+    def test_date_range(self, world):
+        def ago(days):
+            return today() - timedelta(days=days)
+
+        def day(days):
+            return ago(days).isoformat()
+
+        old = lend(world, (world.grinder, 1), loan_date=ago(5)).loans[0]
+        middle = lend(world, (world.grinder, 1), loan_date=ago(3),
+                      worker_name='Perengano de Prueba').loans[0]
+        new = lend(world, (world.grinder, 1)).loans[0]
+        give_back(world, (old, 1))
+        user = world.central_keeper
+
+        assert self._ids(user, date_from=day(3)) == [new.pk, middle.pk]
+        assert self._ids(user, date_to=day(3)) == [middle.pk, old.pk]
+        assert self._ids(user, date_from=day(5), date_to=day(3)) == [middle.pk, old.pk]
+        assert self._ids(user, date_from=day(3), date_to=day(3)) == [middle.pk]
+        assert self._ids(user, date_from=day(2), date_to=day(1)) == []
+        assert self._ids(user, date_from='', date_to='') == [new.pk, middle.pk, old.pk]
+        assert self._ids(user, date_to=day(3), status='open') == [middle.pk]
+        assert self._ids(user, date_to=day(3), status='closed') == [old.pk]
+        assert self._ids(user, date_from=day(5), search='perengano') == [middle.pk]
+        assert self._ids(user, date_from=day(2), search='perengano') == []
+        rows = self._rows(user, date_to=day(5), with_returns='true')
+        assert [(row['id'], len(row['returns'])) for row in rows] == [(old.pk, 1)]
+
+    @pytest.mark.parametrize('field', ['date_from', 'date_to'])
+    @pytest.mark.parametrize('value', ['ayer', '2026-02-30', '20260101', '2026-W01-1', '01/01/2026'])
+    def test_a_bad_date_is_a_400(self, world, field, value):
+        response = client_for(world.chief).get(LOANS, {field: value})
+        assert_field_error(response, field)
+        assert response.json()['detail'][field] == [
+            'Escriba una fecha válida con el formato AAAA-MM-DD.',
+        ]
+
+    def test_an_inverted_range_is_a_400(self, world):
+        response = client_for(world.chief).get(
+            LOANS, {'date_from': '2026-05-02', 'date_to': '2026-05-01'},
+        )
+        assert_field_error(response, 'date_to')
+        assert response.json()['detail']['date_to'] == [
+            'La fecha inicial no puede ser posterior a la final.',
+        ]
+
+    def test_a_bad_date_filter_has_the_same_message(self, world):
+        response = client_for(world.chief).get(LOANS, {'date': '2026-13-40'})
+        assert response.json()['detail']['date'] == [
+            'Escriba una fecha válida con el formato AAAA-MM-DD.',
+        ]
+
+    def test_the_new_parameters_do_not_widen_the_scope(self, world):
+        central = lend(world, (world.grinder, 1)).loans[0]
+        site = lend(world, (world.grinder, 1), user=world.keeper_a, warehouse=world.a).loans[0]
+        give_back(world, (central, 1))
+        params = {'with_returns': 'true', 'date_from': '2000-01-01', 'date_to': today().isoformat()}
+
+        assert self._ids(world.keeper_a, **params) == [site.pk]
+        assert self._ids(world.keeper_b, **params) == []
+        assert self._ids(world.chief, **params) == [site.pk, central.pk]
+        response = client_for(world.keeper_a).get(LOANS, {**params, 'warehouse': world.central.pk})
+        assert_error(response, 403, 'WAREHOUSE_FORBIDDEN')
+
+
+class TestCancelledFilterAndWorkerDocument:
+    """SYSPCC-053: ``status=cancelled`` and ``workers/?search=`` by a whole document."""
+
+    def _ids(self, user, **params):
+        response = client_for(user).get(LOANS, params)
+        assert response.status_code == 200, response.content
+        return [row['id'] for row in response.json()['results']]
+
+    def _workers(self, user, text):
+        response = client_for(user).get(WORKERS, {'search': text})
+        assert response.status_code == 200, response.content
+        return response.json()
+
+    def test_status_cancelled(self, world):
+        def cancel(loan, user=None):
+            tool_loans.cancel_loan(user=user or world.central_keeper, loan_id=loan.pk, reason='x')
+            return loan
+
+        yesterday = today() - timedelta(days=1)
+        old = cancel(lend(world, (world.grinder, 1), loan_date=yesterday, kind='FIELD').loans[0])
+        typed = cancel(lend(world, (world.grinder, 1), worker_name='Perengano de Prueba').loans[0])
+        site = cancel(lend(world, (world.grinder, 1), user=world.keeper_a,
+                           warehouse=world.a).loans[0], world.keeper_a)
+        lend(world, (world.grinder, 1))
+        done = lend(world, (world.cable, 1)).loans[0]
+        give_back(world, (done, 1))
+        user = world.central_keeper
+
+        assert self._ids(user, status='cancelled') == [typed.pk, old.pk]
+        assert self._ids(user, status='closed') == [done.pk]
+        assert self._ids(user, status='cancelled', kind='FIELD') == [old.pk]
+        assert self._ids(user, status='cancelled', search='perengano') == [typed.pk]
+        assert self._ids(user, status='cancelled', date_to=yesterday.isoformat()) == [old.pk]
+        assert self._ids(user, status='cancelled', date_from=today().isoformat()) == [typed.pk]
+        assert self._ids(world.keeper_a, status='cancelled') == [site.pk]
+        assert self._ids(world.keeper_b, status='cancelled') == []
+
+    @pytest.mark.parametrize('text', ['90000001', 'FK-7001', ' fk-7001 '])
+    def test_the_whole_document_finds_the_worker(self, world, app_logs, text):
+        lend(world, (world.grinder, 2))
+        lend(world, (world.grinder, 1), worker_name='Perengano de Prueba')
+        data = self._workers(world.central_keeper, text)
+        assert [(r['worker']['key'], r['open_loans']) for r in data['results']] == [
+            (f'p:{world.worker.pk}', 1),
+        ]
+        assert data == self._workers(world.central_keeper, 'zutano')
+        assert_no_secrets(json.dumps(data) + app_logs.dump())
+        assert text.strip() not in app_logs.dump()
+
+    @pytest.mark.parametrize('text', [
+        '9000000', '0000001', '900000011', 'FK-700', 'K-7001', '9000 0001',
+    ])
+    def test_a_part_of_a_document_finds_nobody(self, world, text):
+        lend(world, (world.grinder, 1))
+        assert self._workers(world.central_keeper, text)['results'] == []
+
+    def test_a_document_reveals_nobody_without_open_loans_in_scope(self, world):
+        empty = {'count': 0, 'next': None, 'previous': None, 'results': []}
+        assert self._workers(world.central_keeper, '99999999') == empty
+        assert self._workers(world.central_keeper, '90000001') == empty     # never borrowed
+        loan = lend(world, (world.grinder, 1)).loans[0]                     # Central only
+        assert self._workers(world.keeper_a, '90000001') == empty
+        assert self._workers(world.keeper_a, 'FK-7001') == empty
+        assert self._workers(world.chief, '90000001')['count'] == 1
+        give_back(world, (loan, 1))
+        assert self._workers(world.central_keeper, '90000001') == empty
+
+    def test_a_ceased_borrower_is_still_found(self, world):
+        lend(world, (world.grinder, 1))
+        Personal.objects.filter(pk=world.worker.pk).update(estado='CESADO')
+        row = self._workers(world.central_keeper, '90000001')['results'][0]
+        assert row['worker']['is_active'] is False
+
+    def test_the_list_search_does_not_match_documents(self, world):
+        lend(world, (world.grinder, 1))
+        assert self._ids(world.central_keeper, search='90000001') == []
+
+
+NOT_A_NAME = 'Escriba el nombre del trabajador, no su DNI ni su fotocheck.'
+
+
+class TestTypedWorkerName:
+    """SYSPCC-053: a DNI or badge number is never stored as the name of a worker."""
+
+    @pytest.mark.parametrize('name', [
+        '90000001', 'FK-7001', 'Fulano 90000001 Prueba', 'Obrero1234', '123', '12-34-56',
+        '\uff19\uff10\uff10\uff10 Prueba',
+    ])
+    def test_a_document_is_not_a_name(self, world, name):
+        before = snapshot()
+        response = create(world, (world.grinder, 1), personal=None, worker_name=name)
+        assert_field_error(response, 'worker_name')
+        assert response.json()['detail']['worker_name'] == [NOT_A_NAME]
+        assert snapshot() == before
+
+    @pytest.mark.parametrize('name', ['Cuadrilla 12', 'Frente 123 turno 456', 'Ñ'])
+    def test_short_numbers_with_letters_are_fine(self, world, name):
+        response = create(world, (world.grinder, 1), personal=None, worker_name=name,
+                          worker_position='Cuadrilla 2027')
+        assert response.status_code == 201, response.content
+        loan = response.json()['loans'][0]
+        assert (loan['worker']['name'], loan['worker']['position']) == (name, 'Cuadrilla 2027')
+
+    def test_a_registered_worker_keeps_the_name_of_the_record(self, world):
+        Personal.objects.filter(pk=world.worker.pk).update(apellidos_nombres='PRUEBA 123456')
+        response = create(world, (world.grinder, 1))
+        assert response.status_code == 201, response.content
+        assert response.json()['loans'][0]['worker']['name'] == 'PRUEBA 123456'
 
 
 # ---------------------------------------------------------------------------

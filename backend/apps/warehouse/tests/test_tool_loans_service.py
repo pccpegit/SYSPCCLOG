@@ -10,6 +10,7 @@ import uuid
 import pytest
 
 from apps.core.enums import RoleChoices, RQStatusChoices
+from apps.core.models import Personal
 from apps.rq.services.workflow_engine import WorkflowEngine
 from apps.rq.tests.catalog_fixtures import make_item as make_line, make_request
 from apps.warehouse.models import InventoryMovement, ToolLoan, ToolOutOfService, ToolReturn
@@ -512,6 +513,42 @@ class TestScope:
         detail = tool_loans.get_loan(world.chief, broken.pk)
         with django_assert_num_queries(0):
             assert [r.received_by.username for r in detail.returns.all()] == ['t_central']
+
+    def test_a_typed_name_is_never_a_document(self, world):
+        for name in ('90000001', 'FK-7001', 'Ana 1234 Prueba', '123'):
+            with pytest.raises(tool_loans.InvalidValue) as error:
+                lend(world, (world.grinder, 1), worker_name=name)
+            assert list(error.value.detail) == ['worker_name'], name
+        assert not tool_loans.visible_loans(world.chief).exists()
+
+        assert lend(world, (world.grinder, 1), worker_name='Cuadrilla 12').created
+        Personal.objects.filter(pk=world.worker.pk).update(apellidos_nombres='PRUEBA 123456')
+        assert lend(world, (world.grinder, 1)).loans[0].worker_name == 'PRUEBA 123456'
+
+    def test_date_range_and_returns_flag(self, world):
+        old = lend(world, (world.grinder, 1), loan_date=days(-5)).loans[0]
+        new = lend(world, (world.grinder, 1)).loans[0]
+
+        def found(**params):
+            return [
+                l.pk for l in
+                tool_loans.filter_loans(tool_loans.visible_loans(world.chief), params)
+            ]
+
+        assert found(date_from=days(-5).isoformat()) == [new.pk, old.pk]
+        assert found(date_from=days(-4).isoformat()) == [new.pk]
+        assert found(date_to=days(-5).isoformat()) == [old.pk]
+        assert found(date_to=days(-6).isoformat()) == []
+        for params in ({'date_from': 'x'}, {'date_from': days(0).isoformat(),
+                                            'date_to': days(-1).isoformat()}):
+            with pytest.raises(tool_loans.InvalidValue):
+                found(**params)
+
+        assert tool_loans.wants_returns({}) is False
+        assert tool_loans.wants_returns({'with_returns': 'false'}) is False
+        assert tool_loans.wants_returns({'with_returns': 'true'}) is True
+        with pytest.raises(tool_loans.InvalidValue):
+            tool_loans.wants_returns({'with_returns': '0'})
 
     def test_filters(self, world):
         old = lend(world, (world.grinder, 1), loan_date=days(-5), due_date=days(-2)).loans[0]

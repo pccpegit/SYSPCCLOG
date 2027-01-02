@@ -9,6 +9,11 @@ export const WORKER_MIN_CHARS = 3;
 export const WORKER_MAX_RESULTS = 10;
 const DEBOUNCE_MS = 350;
 
+/** Con letras y sin una tira de dígitos: un DNI o fotocheck no es un nombre. */
+const looksLikeName = (text) => /\p{L}/u.test(text) && !/\d{4,}/.test(text);
+const NO_DOCUMENT_MATCH = 'No se encontró ningún trabajador con ese DNI o fotocheck. Escriba su nombre.';
+const NO_NAME_MATCH = 'No se encontraron trabajadores. Pruebe con otro apellido o escríbalo manualmente.';
+
 /**
  * Búsqueda de trabajador para entregas de EPP (SYSPCC-025).
  *
@@ -21,6 +26,8 @@ const DEBOUNCE_MS = 350;
  * recuadro del valor elegido (se anuncia «Trabajador <nombre>») y al pulsar
  * «Cambiar trabajador» vuelve al campo de búsqueda. `autoFocus` enfoca la
  * búsqueda al montarse (p. ej. al abrirla desde un botón «Vincular»).
+ * `hint` reemplaza la ayuda bajo la casilla. `manualNameOnly` no deja escribir a mano un
+ * texto sin letras o que parezca un documento (SYSPCC-051, préstamos).
  */
 export default function WorkerCombobox({
   id,
@@ -29,6 +36,9 @@ export default function WorkerCombobox({
   disabled = false,
   allowManual = true,
   autoFocus = false,
+  manualNotice = 'Este trabajador no figura en Personal; la entrega se registrará como texto.',
+  hint = `Escriba al menos ${WORKER_MIN_CHARS} letras del apellido o del nombre.`,
+  manualNameOnly = false,
   'aria-invalid': ariaInvalid,
   'aria-describedby': ariaDescribedBy,
   'aria-required': ariaRequired,
@@ -95,7 +105,9 @@ export default function WorkerCombobox({
   const fresh = !tooShort && lookup.term === trimmed;
   const status = fresh ? lookup.status : (tooShort ? 'idle' : 'loading');
   const results = fresh && lookup.status === 'done' ? lookup.results : [];
-  const manualOption = allowManual && !tooShort && status !== 'loading';
+  const nameAllowed = !manualNameOnly || looksLikeName(trimmed);
+  const manualOption = allowManual && nameAllowed && !tooShort && status !== 'loading';
+  const noMatch = nameAllowed ? NO_NAME_MATCH : NO_DOCUMENT_MATCH;
   const optionCount = results.length + (manualOption ? 1 : 0);
   const activeIndex = Math.min(active, Math.max(optionCount - 1, 0));
 
@@ -157,7 +169,7 @@ export default function WorkerCombobox({
         </div>
         {manual && (
           <Banner tone="amber" live className="mt-2">
-            Este trabajador no figura en Personal; la entrega se registrará como texto.
+            {manualNotice}
           </Banner>
         )}
       </div>
@@ -172,7 +184,7 @@ export default function WorkerCombobox({
     else if (status === 'error') liveMessage = lookup.error;
     else if (status === 'done') {
       liveMessage = results.length === 0
-        ? 'No se encontraron trabajadores. Pruebe con otro apellido o escríbalo manualmente.'
+        ? noMatch
         : `${results.length} ${results.length === 1 ? 'resultado' : 'resultados'}.`;
     }
   }
@@ -211,7 +223,7 @@ export default function WorkerCombobox({
       )}
 
       <p id={hintId} className="text-xs text-gray-500 mt-1">
-        Escriba al menos {WORKER_MIN_CHARS} letras del apellido o del nombre.
+        {hint}
       </p>
       <p role="status" aria-live="polite" className="text-xs text-gray-500 mt-1 min-h-[1rem]">
         {liveMessage}
@@ -240,7 +252,7 @@ export default function WorkerCombobox({
           ))}
           {status === 'done' && results.length === 0 && (
             <li className="px-4 py-3 text-sm text-gray-500" role="presentation">
-              No se encontraron trabajadores. Pruebe con otro apellido o escríbalo manualmente.
+              {noMatch}
             </li>
           )}
           {status === 'error' && (

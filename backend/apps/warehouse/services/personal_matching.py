@@ -12,9 +12,31 @@ import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass
 
+from django.db.models import Q
+
 MATCHED = 'matched'
 AMBIGUOUS = 'ambiguous'
 NONE = 'none'
+
+# SYSPCC-052: a document is only found when it is typed whole (never by a part of it).
+MIN_DNI_LENGTH = 8
+MIN_BADGE_LENGTH = 4
+MAX_DOCUMENT_LENGTH = 20     # ``Personal.dni`` / ``numero_fotocheck``
+
+
+def document_q(text: str) -> Q:
+    """
+    ``Personal`` rows whose whole DNI or badge number is ``text``; nothing for a short or long
+    text. Callers never return the document nor log ``text``.
+    """
+    query = Q(pk__in=[])
+    if len(text) > MAX_DOCUMENT_LENGTH or ' ' in text:
+        return query
+    if len(text) >= MIN_DNI_LENGTH:
+        query |= Q(dni__iexact=text)
+    if len(text) >= MIN_BADGE_LENGTH:
+        query |= Q(numero_fotocheck__iexact=text)
+    return query
 
 
 def _tokens(name) -> list[str]:

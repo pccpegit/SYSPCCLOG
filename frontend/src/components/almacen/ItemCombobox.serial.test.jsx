@@ -33,7 +33,8 @@ describe('ItemCombobox — serie y disponible', () => {
     await user.click(screen.getByRole('combobox', { name: 'Ítem' }));
     const option = screen.getByRole('option', { name: /SN-AAA/ });
     expect(option).toHaveAttribute('aria-disabled', 'true');
-    expect(option).toHaveTextContent('Sin stock');
+    // It has stock on hand, all of it held: not «Sin stock» (SYSPCC-051).
+    expect(option).toHaveTextContent('Sin disponible');
   });
 
   it('con el teclado desplaza la lista hasta la opción activa', async () => {
